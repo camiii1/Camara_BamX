@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tablero de Telemetría y Alertas - Cámara</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #0f172a; color: #f8fafc; padding: 16px; }
+    .container { max-width: 1100px; margin: 0 auto; }
+    .header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; border-bottom: 1px solid #334155; padding-bottom: 16px; margin-bottom: 20px;
+    }
+    .header h1 { margin: 0; font-size: 1.4rem; }
+    .header p { margin: 4px 0 0 0; font-size: 0.85rem; color: #94a3b8; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button {
+      border: none; padding: 10px 14px; border-radius: 8px; cursor: pointer;
+      font-weight: 600; font-size: 0.85rem; color: #fff; transition: opacity 0.2s;
+    }
+    button:hover { opacity: 0.9; }
+    .btn-audio { background: #2563eb; }
+    .btn-csv { background: #059669; }
+    .badge {
+      padding: 8px 14px; border-radius: 99px; font-weight: 600; font-size: 0.85rem;
+      background: #991b1b; color: #fecaca;
+    }
+    .badge.online { background: #065f46; color: #6ee7b7; }
+    .alerta-banner {
+      display: none; background: #dc2626; color: #fff; padding: 14px; border-radius: 10px;
+      font-weight: 700; margin-bottom: 18px; text-align: center; animation: pulse 1s infinite;
+    }
+    @keyframes pulse { 50% { opacity: 0.7; } }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px; margin-bottom: 20px;
+    }
+    .card {
+      background: #1e293b; padding: 18px; border-radius: 12px; border: 1px solid #334155;
+    }
+    .card h3 {
+      margin: 0 0 8px 0; font-size: 0.8rem; color: #94a3b8;
+      text-transform: uppercase; letter-spacing: 0.05em;
+    }
+    .val { font-size: 2.2rem; font-weight: 700; margin: 4px 0; }
+    .sub { font-size: 0.82rem; color: #94a3b8; }
+    .chart-box {
+      background: #1e293b; padding: 16px; border-radius: 12px;
+      border: 1px solid #334155; height: 300px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1>Tablero de Telemetría y Alertas</h1>
+        <p>Capa de Monitoreo MQTT · Entrega al Banco</p>
+      </div>
+      <div class="controls">
+        <button class="btn-audio" onclick="activarAudio()">🔊 Activar Alarma</button>
+        <button class="btn-csv" onclick="descargarCSV()">📥 Descargar CSV (<span id="countReg">0</span>)</button>
+        <span id="statusBadge" class="badge">Desconectado</span>
+      </div>
+    </div>
+
+    <div id="alertaBanner" class="alerta-banner">
+      ⚠️ ALERTA ACTIVA: <span id="alertaTexto">--</span>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>Temperatura</h3>
+        <div class="val" id="tempVal">-- °C</div>
+        <div class="sub">Salida DAC1: <span id="vTempVal">0.00</span> V</div>
+      </div>
+      <div class="card">
+        <h3>Humedad Relativa</h3>
+        <div class="val" id="humVal">-- %</div>
+        <div class="sub">Salida DAC2: <span id="vHumVal">0.00</span> V</div>
+      </div>
+      <div class="card">
+        <h3>Sensor Activo</h3>
+        <div class="val" id="sensorVal" style="font-size:1.7rem;">--</div>
+        <div class="sub">Respaldo automático habilitado</div>
+      </div>
+      <div class="card">
+        <h3>Estado Operativo</h3>
+        <div class="val" id="estadoVal" style="font-size:1.5rem; color:#38bdf8;">ESPERANDO</div>
+        <div class="sub" id="ultimaAct">Sin datos aún</div>
+      </div>
+    </div>
+
+    <div class="chart-box">
+      <canvas id="grafica"></canvas>
+    </div>
+  </div>
+
+  <script>
+    const BROKER_WS = "wss://broker.hivemq.com:8884/mqtt";
+    const TOPIC     = "banco_camara_01/telemetria";
+
+    let audioHabilitado = false;
+    let historial = [];
+
+    function activarAudio() {
+      audioHabilitado = true;
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      osc.frequency.value = 600;
+      osc.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.1);
+      alert("Alarma sonora activada.");
+    }
+
+    function sonarBeep() {
+      if (!audioHabilitado) return;
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.value = 880;
+      osc.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.25);
+    }
+
+    function descargarCSV() {
+      if (historial.length === 0) {
+        alert("Aún no hay registros recibidos para exportar.");
+        return;
+      }
+      const encabezados = ["Fecha,Hora,Temperatura(C),Humedad(%),Sensor,DAC_Temp(V),DAC_Hum(V),Estado"];
+      const filas = historial.map(r => `${r.fecha},${r.hora},${r.temp},${r.hum},${r.sensor},${r.vTemp},${r.vHum},${r.estado}`);
+      const contenido = "\uFEFF" + encabezados.concat(filas).join("\n");
+      const blob = new Blob([contenido], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `telemetria_camara_${new Date().toISOString().slice(0,10)}.csv`;
+      a.click();
+    }
+
+    const ctxChart = document.getElementById("grafica").getContext("2d");
+    const chart = new Chart(ctxChart, {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [
+          {
+            label: "Temperatura (°C)",
+            data: [],
+            borderColor: "#f97316",
+            backgroundColor: "rgba(249, 115, 22, 0.15)",
+            tension: 0.3,
+            fill: true
+          },
+          {
+            label: "Humedad (%)",
+            data: [],
+            borderColor: "#38bdf8",
+            backgroundColor: "rgba(56, 189, 248, 0.15)",
+            tension: 0.3,
+            fill: true
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          x: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } }
+        },
+        plugins: {
+          legend: { labels: { color: "#f8fafc" } }
+        }
+      }
+    });
+
+    const client = mqtt.connect(BROKER_WS, {
+      clientId: "Web_Tablero_" + Math.random().toString(16).substr(2, 8),
+      reconnectPeriod: 3000
+    });
+
+    client.on("connect", () => {
+      const badge = document.getElementById("statusBadge");
+      badge.textContent = "Conectado MQTT";
+      badge.classList.add("online");
+      client.subscribe(TOPIC);
+    });
+
+    client.on("close", () => {
+      const badge = document.getElementById("statusBadge");
+      badge.textContent = "Desconectado";
+      badge.classList.remove("online");
+    });
+
+    client.on("message", (topic, message) => {
+      try {
+        const d = JSON.parse(message.toString());
+        const ahora = new Date();
+        const fechaStr = ahora.toLocaleDateString("es-MX");
+        const horaStr  = ahora.toLocaleTimeString("es-MX");
+
+        document.getElementById("tempVal").textContent  = d.temp.toFixed(1) + " °C";
+        document.getElementById("vTempVal").textContent = d.v_temp.toFixed(2);
+        document.getElementById("humVal").textContent   = d.sensor === "SHT31" ? d.hum.toFixed(1) + " %" : "N/A";
+        document.getElementById("vHumVal").textContent  = d.v_hum.toFixed(2);
+        document.getElementById("sensorVal").textContent = d.sensor;
+        document.getElementById("estadoVal").textContent = d.estado;
+        document.getElementById("ultimaAct").textContent = "Última lectura: " + horaStr;
+
+        const banner = document.getElementById("alertaBanner");
+        const estadoEl = document.getElementById("estadoVal");
+        if (d.alerta) {
+          banner.style.display = "block";
+          document.getElementById("alertaTexto").textContent = d.estado;
+          estadoEl.style.color = "#f87171";
+          sonarBeep();
+        } else {
+          banner.style.display = "none";
+          estadoEl.style.color = "#4ade80";
+        }
+
+        chart.data.labels.push(horaStr);
+        chart.data.datasets[0].data.push(d.temp);
+        chart.data.datasets[1].data.push(d.sensor === "SHT31" ? d.hum : null);
+        if (chart.data.labels.length > 30) {
+          chart.data.labels.shift();
+          chart.data.datasets[0].data.shift();
+          chart.data.datasets[1].data.shift();
+        }
+        chart.update("none");
+
+        historial.push({
+          fecha: fechaStr,
+          hora: horaStr,
+          temp: d.temp.toFixed(2),
+          hum: d.sensor === "SHT31" ? d.hum.toFixed(2) : "N/A",
+          sensor: d.sensor,
+          vTemp: d.v_temp.toFixed(2),
+          vHum: d.v_hum.toFixed(2),
+          estado: d.estado
+        });
+        document.getElementById("countReg").textContent = historial.length;
+      } catch (err) {
+        console.error("Error procesando JSON:", err);
+      }
+    });
+  </script>
+</body>
+</html>
