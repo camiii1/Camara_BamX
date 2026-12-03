@@ -1,170 +1,175 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Tablero de Telemetría y Alertas - Cámara</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tablero de Telemetría y Alertas · Cámara BamX</title>
   <script src="https://cdn.jsdelivr.net/npm/mqtt/dist/mqtt.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
+    :root {
+      --bg: #0b1120;
+      --card: #151e32;
+      --border: #24324d;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --orange: #f97316;
+      --green: #10b981;
+      --red: #ef4444;
+    }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: #0f172a; color: #f8fafc; padding: 16px; }
-    .container { max-width: 1100px; margin: 0 auto; }
-    .header {
+    body { background: var(--bg); color: var(--text); margin: 0; padding: 20px; }
+    .container { max-width: 1200px; margin: 0 auto; }
+    header {
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      gap: 12px; border-bottom: 1px solid #334155; padding-bottom: 16px; margin-bottom: 20px;
+      gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
     }
-    .header h1 { margin: 0; font-size: 1.4rem; }
-    .header p { margin: 4px 0 0 0; font-size: 0.85rem; color: #94a3b8; }
-    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    button {
-      border: none; padding: 10px 14px; border-radius: 8px; cursor: pointer;
-      font-weight: 600; font-size: 0.85rem; color: #fff; transition: opacity 0.2s;
+    h1 { margin: 0; font-size: 1.45rem; }
+    .subtitle { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
+    .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    button, .badge {
+      border: none; border-radius: 8px; padding: 9px 14px; font-weight: 600; font-size: 0.85rem;
     }
-    button:hover { opacity: 0.9; }
-    .btn-audio { background: #2563eb; }
-    .btn-csv { background: #059669; }
-    .badge {
-      padding: 8px 14px; border-radius: 99px; font-weight: 600; font-size: 0.85rem;
-      background: #991b1b; color: #fecaca;
+    button { cursor: pointer; color: white; }
+    .btn-alarm { background: #2563eb; }
+    .btn-csv { background: var(--green); }
+    .badge { background: var(--red); color: white; }
+    .badge.online { background: var(--green); }
+
+    .section-title {
+      font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em;
+      color: var(--muted); margin: 18px 0 10px; font-weight: 700;
     }
-    .badge.online { background: #065f46; color: #6ee7b7; }
-    .alerta-banner {
-      display: none; background: #dc2626; color: #fff; padding: 14px; border-radius: 10px;
-      font-weight: 700; margin-bottom: 18px; text-align: center; animation: pulse 1s infinite;
-    }
-    @keyframes pulse { 50% { opacity: 0.7; } }
     .grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 16px; margin-bottom: 20px;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px;
     }
     .card {
-      background: #1e293b; padding: 18px; border-radius: 12px; border: 1px solid #334155;
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px;
     }
-    .card h3 {
-      margin: 0 0 8px 0; font-size: 0.8rem; color: #94a3b8;
-      text-transform: uppercase; letter-spacing: 0.05em;
+    .card-header {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 0.78rem; color: var(--muted); font-weight: 700; letter-spacing: 0.05em;
     }
-    .val { font-size: 2.2rem; font-weight: 700; margin: 4px 0; }
-    .sub { font-size: 0.82rem; color: #94a3b8; }
+    .tag {
+      background: rgba(56, 189, 248, 0.15); color: var(--accent);
+      padding: 2px 8px; border-radius: 999px; font-size: 0.72rem;
+    }
+    .tag.backup { background: rgba(249, 115, 22, 0.15); color: var(--orange); }
+    .value { font-size: 2.1rem; font-weight: 800; margin: 10px 0 6px; }
+    .sub-val { font-size: 0.85rem; color: var(--muted); }
+    .status-ok { color: var(--accent); }
+    .status-alert { color: var(--red); }
+
     .chart-box {
-      background: #1e293b; padding: 16px; border-radius: 12px;
-      border: 1px solid #334155; height: 300px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px; margin-top: 18px; height: 340px;
     }
   </style>
 </head>
 <body>
   <div class="container">
-    <div class="header">
+    <header>
       <div>
         <h1>Tablero de Telemetría y Alertas</h1>
-        <p>Capa de Monitoreo MQTT · Entrega al Banco</p>
+        <div class="subtitle">Capa de Monitoreo MQTT · Registro cada 1 minuto · Entrega al Banco</div>
       </div>
-      <div class="controls">
-        <button class="btn-audio" onclick="activarAudio()">🔊 Activar Alarma</button>
-        <button class="btn-csv" onclick="descargarCSV()">📥 Descargar CSV (<span id="countReg">0</span>)</button>
+      <div class="actions">
+        <button id="btnAlarm" class="btn-alarm">🔊 Activar Alarma</button>
+        <button id="btnCsv" class="btn-csv">📥 Descargar CSV (0)</button>
         <span id="statusBadge" class="badge">Desconectado</span>
       </div>
-    </div>
+    </header>
 
-    <div id="alertaBanner" class="alerta-banner">
-      ⚠️ ALERTA ACTIVA: <span id="alertaTexto">--</span>
-    </div>
-
+    <div class="section-title">Sensores Ambientales Separados</div>
     <div class="grid">
       <div class="card">
-        <h3>Temperatura</h3>
-        <div class="val" id="tempVal">-- °C</div>
-        <div class="sub">Salida DAC1: <span id="vTempVal">0.00</span> V</div>
+        <div class="card-header">
+          <span>SENSOR SHT31 (PRINCIPAL)</span>
+          <span class="tag">I2C</span>
+        </div>
+        <div class="value" id="shtTemp">-- °C</div>
+        <div class="sub-val">Humedad SHT31: <strong id="shtHum">-- %</strong></div>
       </div>
+
       <div class="card">
-        <h3>Humedad Relativa</h3>
-        <div class="val" id="humVal">-- %</div>
-        <div class="sub">Salida DAC2: <span id="vHumVal">0.00</span> V</div>
+        <div class="card-header">
+          <span>SENSOR DHT22 (RESPALDO)</span>
+          <span class="tag backup">DIGITAL</span>
+        </div>
+        <div class="value" id="dhtTemp">-- °C</div>
+        <div class="sub-val">Humedad DHT22: <strong id="dhtHum">-- %</strong></div>
       </div>
+
       <div class="card">
-        <h3>Sensor Activo</h3>
-        <div class="val" id="sensorVal" style="font-size:1.7rem;">--</div>
-        <div class="sub">Respaldo automático habilitado</div>
+        <div class="card-header">
+          <span>SALIDAS ANALÓGICAS PLC</span>
+          <span class="tag">0–10 V</span>
+        </div>
+        <div class="value" id="dacTemp" style="font-size: 1.6rem;">DAC1: 0.00 V</div>
+        <div class="sub-val" id="dacHum">DAC2 (Humedad): 0.00 V</div>
       </div>
+
       <div class="card">
-        <h3>Estado Operativo</h3>
-        <div class="val" id="estadoVal" style="font-size:1.5rem; color:#38bdf8;">ESPERANDO</div>
-        <div class="sub" id="ultimaAct">Sin datos aún</div>
+        <div class="card-header">
+          <span>ESTADO OPERATIVO</span>
+          <span class="tag" id="activeSensorTag">--</span>
+        </div>
+        <div class="value status-ok" id="opStatus" style="font-size: 1.6rem;">ESPERANDO</div>
+        <div class="sub-val" id="lastLogText">Próximo registro: al recibir dato</div>
       </div>
     </div>
 
     <div class="chart-box">
-      <canvas id="grafica"></canvas>
+      <canvas id="telemetryChart"></canvas>
     </div>
   </div>
 
   <script>
     const BROKER_WS = "wss://test.mosquitto.org:8081/mqtt";
     const TOPIC     = "banco_camara_01/telemetria";
+    const LOG_INTERVAL_MS = 60000; // 1 minuto = 60,000 ms
 
-    let audioHabilitado = false;
-    let historial = [];
+    let lastSavedTime = 0;
+    let alarmEnabled = false;
+    const records = [];
 
-    function activarAudio() {
-      audioHabilitado = true;
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = ctx.createOscillator();
-      osc.frequency.value = 600;
-      osc.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.1);
-      alert("Alarma sonora activada.");
-    }
+    const badge = document.getElementById("statusBadge");
+    const btnCsv = document.getElementById("btnCsv");
+    const btnAlarm = document.getElementById("btnAlarm");
 
-    function sonarBeep() {
-      if (!audioHabilitado) return;
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = ctx.createOscillator();
-      osc.type = "sine";
-      osc.frequency.value = 880;
-      osc.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.25);
-    }
+    btnAlarm.addEventListener("click", () => {
+      alarmEnabled = !alarmEnabled;
+      btnAlarm.textContent = alarmEnabled ? "🔕 Silenciar Alarma" : "🔊 Activar Alarma";
+    });
 
-    function descargarCSV() {
-      if (historial.length === 0) {
-        alert("Aún no hay registros recibidos para exportar.");
-        return;
-      }
-      const encabezados = ["Fecha,Hora,Temperatura(C),Humedad(%),Sensor,DAC_Temp(V),DAC_Hum(V),Estado"];
-      const filas = historial.map(r => `${r.fecha},${r.hora},${r.temp},${r.hum},${r.sensor},${r.vTemp},${r.vHum},${r.estado}`);
-      const contenido = "\uFEFF" + encabezados.concat(filas).join("\n");
-      const blob = new Blob([contenido], { type: "text/csv;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `telemetria_camara_${new Date().toISOString().slice(0,10)}.csv`;
-      a.click();
-    }
-
-    const ctxChart = document.getElementById("grafica").getContext("2d");
-    const chart = new Chart(ctxChart, {
+    // Configuración de Gráfica (SHT31 y DHT22 separados)
+    const ctx = document.getElementById("telemetryChart").getContext("2d");
+    const chart = new Chart(ctx, {
       type: "line",
       data: {
         labels: [],
         datasets: [
           {
-            label: "Temperatura (°C)",
+            label: "Temp SHT31 (°C)",
             data: [],
             borderColor: "#f97316",
-            backgroundColor: "rgba(249, 115, 22, 0.15)",
-            tension: 0.3,
-            fill: true
+            backgroundColor: "rgba(249,115,22,0.15)",
+            tension: 0.25
           },
           {
-            label: "Humedad (%)",
+            label: "Temp DHT22 (°C)",
+            data: [],
+            borderColor: "#fbbf24",
+            borderDash: [5, 5],
+            tension: 0.25
+          },
+          {
+            label: "Humedad SHT31 (%)",
             data: [],
             borderColor: "#38bdf8",
-            backgroundColor: "rgba(56, 189, 248, 0.15)",
-            tension: 0.3,
-            fill: true
+            backgroundColor: "rgba(56,189,248,0.15)",
+            tension: 0.25
           }
         ]
       },
@@ -172,84 +177,105 @@
         responsive: true,
         maintainAspectRatio: false,
         scales: {
-          x: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } },
-          y: { ticks: { color: "#94a3b8" }, grid: { color: "#334155" } }
+          x: { ticks: { color: "#94a3b8" }, grid: { color: "#1e293b" } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "#1e293b" } }
         },
         plugins: {
-          legend: { labels: { color: "#f8fafc" } }
+          legend: { labels: { color: "#f1f5f9" } }
         }
       }
     });
 
+    // Conexión MQTT
     const client = mqtt.connect(BROKER_WS, {
-      clientId: "Web_Tablero_" + Math.random().toString(16).substr(2, 8),
+      clientId: "BamX_Web_" + Math.random().toString(16).substring(2, 8),
+      clean: true,
       reconnectPeriod: 3000
     });
 
     client.on("connect", () => {
-      const badge = document.getElementById("statusBadge");
       badge.textContent = "Conectado MQTT";
       badge.classList.add("online");
       client.subscribe(TOPIC);
     });
 
     client.on("close", () => {
-      const badge = document.getElementById("statusBadge");
       badge.textContent = "Desconectado";
       badge.classList.remove("online");
     });
 
     client.on("message", (topic, message) => {
       try {
-        const d = JSON.parse(message.toString());
-        const ahora = new Date();
-        const fechaStr = ahora.toLocaleDateString("es-MX");
-        const horaStr  = ahora.toLocaleTimeString("es-MX");
+        const data = JSON.parse(message.toString());
+        const now = Date.now();
+        const timeStr = new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
-        document.getElementById("tempVal").textContent  = d.temp.toFixed(1) + " °C";
-        document.getElementById("vTempVal").textContent = d.v_temp.toFixed(2);
-        document.getElementById("humVal").textContent   = d.sensor === "SHT31" ? d.hum.toFixed(1) + " %" : "N/A";
-        document.getElementById("vHumVal").textContent  = d.v_hum.toFixed(2);
-        document.getElementById("sensorVal").textContent = d.sensor;
-        document.getElementById("estadoVal").textContent = d.estado;
-        document.getElementById("ultimaAct").textContent = "Última lectura: " + horaStr;
+        // 1. Actualizar tarjetas en vivo
+        const tSht = data.temp_sht !== undefined && data.temp_sht !== null ? data.temp_sht : data.temp;
+        const hSht = data.hum_sht  !== undefined && data.hum_sht  !== null ? data.hum_sht  : data.hum;
+        const tDht = data.temp_dht !== undefined && data.temp_dht !== null ? data.temp_dht : null;
+        const hDht = data.hum_dht  !== undefined && data.hum_dht  !== null ? data.hum_dht  : null;
 
-        const banner = document.getElementById("alertaBanner");
-        const estadoEl = document.getElementById("estadoVal");
-        if (d.alerta) {
-          banner.style.display = "block";
-          document.getElementById("alertaTexto").textContent = d.estado;
-          estadoEl.style.color = "#f87171";
-          sonarBeep();
-        } else {
-          banner.style.display = "none";
-          estadoEl.style.color = "#4ade80";
+        document.getElementById("shtTemp").textContent = tSht !== null ? `${Number(tSht).toFixed(1)} °C` : "-- °C";
+        document.getElementById("shtHum").textContent  = hSht !== null ? `${Number(hSht).toFixed(1)} %`  : "-- %";
+
+        document.getElementById("dhtTemp").textContent = tDht !== null ? `${Number(tDht).toFixed(1)} °C` : "-- °C";
+        document.getElementById("dhtHum").textContent  = hDht !== null ? `${Number(hDht).toFixed(1)} %`  : "-- %";
+
+        document.getElementById("dacTemp").textContent = `DAC1: ${Number(data.v_temp || 0).toFixed(2)} V`;
+        document.getElementById("dacHum").textContent  = `DAC2 (Humedad): ${Number(data.v_hum || 0).toFixed(2)} V`;
+        document.getElementById("activeSensorTag").textContent = data.sensor || "SHT31";
+
+        const opEl = document.getElementById("opStatus");
+        opEl.textContent = data.estado || "NORMAL";
+        opEl.className = data.alerta ? "value status-alert" : "value status-ok";
+
+        // 2. Registrar en Gráfica y CSV únicamente cada 1 minuto (60,000 ms)
+        if (now - lastSavedTime >= LOG_INTERVAL_MS) {
+          lastSavedTime = now;
+          const minuteLabel = new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+
+          chart.data.labels.push(minuteLabel);
+          chart.data.datasets[0].data.push(tSht);
+          chart.data.datasets[1].data.push(tDht);
+          chart.data.datasets[2].data.push(hSht);
+
+          if (chart.data.labels.length > 60) { // Mantener última hora en pantalla
+            chart.data.labels.shift();
+            chart.data.datasets.forEach(ds => ds.data.shift());
+          }
+          chart.update();
+
+          records.push({
+            fecha: new Date().toLocaleDateString("es-MX"),
+            hora: minuteLabel,
+            temp_sht31: tSht ?? "",
+            hum_sht31: hSht ?? "",
+            temp_dht22: tDht ?? "",
+            hum_dht22: hDht ?? "",
+            estado: data.estado || "NORMAL"
+          });
+
+          btnCsv.textContent = `📥 Descargar CSV (${records.length})`;
+          document.getElementById("lastLogText").textContent = `Último registro: ${timeStr} (cada 1 min)`;
         }
-
-        chart.data.labels.push(horaStr);
-        chart.data.datasets[0].data.push(d.temp);
-        chart.data.datasets[1].data.push(d.sensor === "SHT31" ? d.hum : null);
-        if (chart.data.labels.length > 30) {
-          chart.data.labels.shift();
-          chart.data.datasets[0].data.shift();
-          chart.data.datasets[1].data.shift();
-        }
-        chart.update("none");
-
-        historial.push({
-          fecha: fechaStr,
-          hora: horaStr,
-          temp: d.temp.toFixed(2),
-          hum: d.sensor === "SHT31" ? d.hum.toFixed(2) : "N/A",
-          sensor: d.sensor,
-          vTemp: d.v_temp.toFixed(2),
-          vHum: d.v_hum.toFixed(2),
-          estado: d.estado
-        });
-        document.getElementById("countReg").textContent = historial.length;
-      } catch (err) {
-        console.error("Error procesando JSON:", err);
+      } catch (e) {
+        console.error("Error leyendo JSON MQTT:", e);
       }
+    });
+
+    // Descarga de CSV
+    btnCsv.addEventListener("click", () => {
+      if (!records.length) return alert("Aún no hay registros guardados (espera al primer minuto).");
+      const headers = ["Fecha", "Hora", "Temp_SHT31_C", "Hum_SHT31_%", "Temp_DHT22_C", "Hum_DHT22_%", "Estado"];
+      const rows = records.map(r => [r.fecha, r.hora, r.temp_sht31, r.hum_sht31, r.temp_dht22, r.hum_dht22, r.estado].join(","));
+      const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows].join("\n");
+      const link = document.createElement("a");
+      link.setAttribute("href", encodeURI(csvContent));
+      link.setAttribute("download", `telemetria_camara_bamx_${new Date().toISOString().slice(0,10)}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
     });
   </script>
 </body>
