@@ -23,7 +23,6 @@
     * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; }
     body { background: var(--bg); color: var(--text); margin: 0; }
 
-    /* Barra superior institucional estilo BAMX */
     .top-strip {
       background: var(--bamx-green);
       color: #ffffff;
@@ -68,7 +67,6 @@
 
     .container { max-width: 1220px; margin: 20px auto; padding: 0 20px; }
 
-    /* Banners de aviso de hielo */
     .ice-banner {
       display: none;
       padding: 14px 18px;
@@ -196,6 +194,145 @@
     </div>
 
     <div class="split-layout">
-      <!-- LADO IZQUIERDO: CÁMARA PRINCIPAL (SHT31) -->
       <div class="zone-panel">
-        <div class="zone-header
+        <div class="zone-header">
+          <span class="zone-title">Cámara Principal · Sensor SHT31</span>
+          <span class="tag">I2C · TEMP Y HUMEDAD</span>
+        </div>
+
+        <div class="metrics-row">
+          <div class="metric-box">
+            <div class="metric-label">Temperatura SHT31</div>
+            <div class="metric-value" id="shtTemp">-- °C</div>
+            <div class="metric-sub" id="dacTempSub">DAC1 PLC: 0.00 V</div>
+          </div>
+
+          <div class="metric-box">
+            <div class="metric-label">Humedad Relativa</div>
+            <div class="metric-value" id="shtHum">-- %</div>
+            <div class="metric-sub" id="dacHumSub">DAC2 PLC: 0.00 V</div>
+          </div>
+        </div>
+
+        <div class="metric-box" style="display: flex; justify-content: space-between; align-items: center;">
+          <div>
+            <div class="metric-label">Estado Operativo General</div>
+            <div style="font-size: 1.25rem; font-weight: 800; margin-top: 4px;" id="opStatus" class="status-ok">ESPERANDO</div>
+          </div>
+          <div style="text-align: right;">
+            <div class="metric-sub" id="lastLogText">Guardando 1 punto/min</div>
+            <div class="metric-sub" id="activeSensorTag">PLC: SHT31</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="zone-panel ice-side" id="icePanel">
+        <div class="zone-header">
+          <span class="zone-title">Cámara de Hielo · Sensor DS18B20</span>
+          <span class="tag ice" id="iceStateTag">CICLO HIELO 5H</span>
+        </div>
+
+        <div class="metrics-row">
+          <div class="metric-box">
+            <div class="metric-label">Temperatura Hielo (DS18B20)</div>
+            <div class="metric-value" id="dsTemp">-- °C</div>
+            <div class="metric-sub">Solo temperatura · Sonda GPIO 14</div>
+          </div>
+
+          <div class="metric-box">
+            <div class="metric-label">Tiempo Restante Hielo</div>
+            <div class="metric-value status-ok" id="iceCountdown">05:00:00</div>
+            <div class="metric-sub" id="iceSubText">Aviso a los 30 min restantes</div>
+          </div>
+        </div>
+
+        <button class="btn-reset-ice" onclick="resetIceTimer()">🧊 Hielo Renovado / Agregado (Reiniciar 5 horas)</button>
+      </div>
+    </div>
+
+    <div class="chart-box">
+      <canvas id="telemetryChart"></canvas>
+    </div>
+  </div>
+
+  <script>
+    const BROKER_WS = "wss://test.mosquitto.org:8081/mqtt";
+    const TOPIC     = "banco_camara_01/telemetria";
+    const LOG_INTERVAL_MS = 60000;
+
+    const ICE_DURATION_MS = 5 * 60 * 60 * 1000;
+    const ICE_WARNING_MS  = 30 * 60 * 1000;
+    const STORAGE_KEY     = "bamx_ice_end_time";
+
+    let lastSavedTime = 0;
+    let alarmEnabled = false;
+    let lastBeepTime = 0;
+    const records = [];
+
+    const badge = document.getElementById("statusBadge");
+    const btnCsv = document.getElementById("btnCsv");
+    const btnAlarm = document.getElementById("btnAlarm");
+
+    function playBeep(freq = 880, duration = 0.25) {
+      if (!alarmEnabled) return;
+      try {
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        gain.gain.value = 0.15;
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      } catch (e) {}
+    }
+
+    btnAlarm.addEventListener("click", () => {
+      alarmEnabled = !alarmEnabled;
+      btnAlarm.textContent = alarmEnabled ? "🔕 Silenciar Alarma" : "🔊 Activar Alarma";
+      if (alarmEnabled) playBeep(660, 0.15);
+    });
+
+    function getIceEndTime() {
+      let saved = localStorage.getItem(STORAGE_KEY);
+      if (!saved) {
+        saved = Date.now() + ICE_DURATION_MS;
+        localStorage.setItem(STORAGE_KEY, saved);
+      }
+      return Number(saved);
+    }
+
+    function resetIceTimer() {
+      localStorage.setItem(STORAGE_KEY, Date.now() + ICE_DURATION_MS);
+      updateIceCountdown();
+    }
+
+    function formatTime(ms) {
+      const totalSec = Math.max(0, Math.floor(ms / 1000));
+      const hrs  = String(Math.floor(totalSec / 3600)).padStart(2, "0");
+      const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0");
+      const secs = String(totalSec % 60).padStart(2, "0");
+      return `${hrs}:${mins}:${secs}`;
+    }
+
+    function updateIceCountdown() {
+      const endTime = getIceEndTime();
+      const remaining = endTime - Date.now();
+
+      const countdownEl = document.getElementById("iceCountdown");
+      const subTextEl   = document.getElementById("iceSubText");
+      const stateTagEl  = document.getElementById("iceStateTag");
+      const panelEl     = document.getElementById("icePanel");
+      const bannerEl    = document.getElementById("iceBanner");
+      const bannerTxtEl = document.getElementById("iceBannerText");
+
+      panelEl.classList.remove("panel-warning", "panel-expired");
+      bannerEl.classList.remove("warning", "expired");
+
+      if (remaining <= 0) {
+        countdownEl.textContent = "00:00:00";
+        countdownEl.className = "metric-value status-alert";
+        stateTagEl.textContent = "¡CAMBIAR HIELO!";
+        subTextEl.textContent = "Se cumplieron 5h
