@@ -65,28 +65,39 @@
     .badge { background: var(--bamx-red); color: white; }
     .badge.online { background: var(--bamx-green); }
 
-    .container { max-width: 1220px; margin: 22px auto; padding: 0 20px; }
+    .container { max-width: 1220px; margin: 20px auto; padding: 0 20px; }
 
-    /* Banner de Alerta Térmica/Humedad */
-    .alert-banner {
+    .ice-banner {
       display: none;
       padding: 14px 18px;
       border-radius: 12px;
       margin-bottom: 18px;
       font-weight: 700;
       font-size: 0.95rem;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .ice-banner.warning {
+      display: flex;
+      background: #fef3c7;
+      border: 2px solid var(--bamx-orange);
+      color: #92400e;
+    }
+    .ice-banner.expired {
+      display: flex;
       background: #fee2e2;
       border: 2px solid var(--bamx-red);
       color: #991b1b;
     }
-    .alert-banner.active { display: block; }
 
     .split-layout {
       display: grid;
-      grid-template-columns: 1.35fr 1fr;
+      grid-template-columns: 1fr 1fr;
       gap: 20px;
     }
-    @media (max-width: 860px) {
+    @media (max-width: 840px) {
       .split-layout { grid-template-columns: 1fr; }
     }
 
@@ -98,11 +109,12 @@
       padding: 20px;
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
       gap: 14px;
       box-shadow: 0 4px 12px rgba(16, 42, 67, 0.05);
     }
-    .zone-panel.backup-side { border-top-color: var(--bamx-orange); }
+    .zone-panel.ice-side { border-top-color: var(--bamx-orange); }
+    .zone-panel.panel-warning { border-color: var(--bamx-orange); background: #fffbeb; }
+    .zone-panel.panel-expired { border-color: var(--bamx-red); background: #fef2f2; }
 
     .zone-header {
       display: flex; justify-content: space-between; align-items: center;
@@ -113,7 +125,7 @@
       background: var(--bamx-green-soft); color: var(--bamx-green);
       padding: 4px 10px; border-radius: 999px; font-size: 0.74rem; font-weight: 700;
     }
-    .tag.backup { background: #fef3c7; color: var(--bamx-orange); }
+    .tag.ice { background: #fef3c7; color: var(--bamx-orange); }
 
     .metrics-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .metric-box {
@@ -124,13 +136,22 @@
     }
     .metric-label { font-size: 0.74rem; color: var(--muted); font-weight: 700; text-transform: uppercase; }
     .metric-value {
-      font-size: 2.15rem; font-weight: 800; margin: 6px 0 2px;
+      font-size: 2.1rem; font-weight: 800; margin: 6px 0 2px;
       color: var(--text); font-variant-numeric: tabular-nums;
     }
     .metric-sub { font-size: 0.8rem; color: var(--muted); }
 
     .status-ok { color: var(--bamx-green); }
+    .status-warn { color: var(--bamx-orange); }
     .status-alert { color: var(--bamx-red); }
+
+    .btn-reset-ice {
+      background: var(--bamx-orange);
+      width: 100%;
+      border-radius: 10px;
+      padding: 11px 14px;
+      font-size: 0.88rem;
+    }
 
     .chart-box {
       background: var(--card);
@@ -138,7 +159,7 @@
       border-radius: 14px;
       padding: 18px;
       margin-top: 20px;
-      height: 340px;
+      height: 330px;
       box-shadow: 0 4px 12px rgba(16, 42, 67, 0.05);
     }
   </style>
@@ -153,8 +174,8 @@
     <div class="brand">
       <img src="img/Logo-RED-BAMX_Mesa-de-trabajo-1.png" alt="Logo Red BAMX" class="brand-img" />
       <div>
-        <h1>Monitoreo Ambiental de Cámara Frigorífica</h1>
-        <div class="subtitle">Telemetría en Tiempo Real · Sensor Principal SHT31 y Respaldo DS18B20 · Registro cada 1 min</div>
+        <h1>Tablero de Telemetría y Control de Hielo</h1>
+        <div class="subtitle">Cámara Principal (SHT31) · Cámara de Hielo (DS18B20) · Registro cada 1 min</div>
       </div>
     </div>
     <div class="actions">
@@ -165,10 +186,14 @@
   </header>
 
   <div class="container">
-    <div id="alertBanner" class="alert-banner"></div>
+    <div id="iceBanner" class="ice-banner">
+      <span id="iceBannerText"></span>
+      <button onclick="resetIceTimer()" style="background: var(--bamx-green); border-radius: 8px;">
+        🧊 Ya cambié el hielo (Reiniciar 5h)
+      </button>
+    </div>
 
     <div class="split-layout">
-      <!-- PANEL IZQUIERDO: CÁMARA PRINCIPAL (SHT31) -->
       <div class="zone-panel">
         <div class="zone-header">
           <span class="zone-title">Cámara Principal · Sensor SHT31</span>
@@ -177,50 +202,51 @@
 
         <div class="metrics-row">
           <div class="metric-box">
-            <div class="metric-label">Temperatura Ambiental</div>
+            <div class="metric-label">Temperatura SHT31</div>
             <div class="metric-value" id="shtTemp">-- °C</div>
-            <div class="metric-sub" id="dacTempSub">Salida PLC (DAC1): 0.00 V</div>
+            <div class="metric-sub" id="dacTempSub">DAC1 PLC: 0.00 V</div>
           </div>
 
           <div class="metric-box">
             <div class="metric-label">Humedad Relativa</div>
             <div class="metric-value" id="shtHum">-- %</div>
-            <div class="metric-sub" id="dacHumSub">Salida PLC (DAC2): 0.00 V</div>
+            <div class="metric-sub" id="dacHumSub">DAC2 PLC: 0.00 V</div>
           </div>
         </div>
 
         <div class="metric-box" style="display: flex; justify-content: space-between; align-items: center;">
           <div>
-            <div class="metric-label">Estado Operativo del Sistema</div>
-            <div style="font-size: 1.25rem; font-weight: 800; margin-top: 4px;" id="opStatus" class="status-ok">ESPERANDO DATOS</div>
+            <div class="metric-label">Estado Operativo General</div>
+            <div style="font-size: 1.25rem; font-weight: 800; margin-top: 4px;" id="opStatus" class="status-ok">ESPERANDO</div>
           </div>
           <div style="text-align: right;">
-            <div class="metric-sub" id="lastLogText">Bitácora: 1 registro/min</div>
-            <div class="metric-sub" id="activeSensorTag">Sensor Activo PLC: SHT31</div>
+            <div class="metric-sub" id="lastLogText">Guardando 1 punto/min</div>
+            <div class="metric-sub" id="activeSensorTag">PLC: SHT31</div>
           </div>
         </div>
       </div>
 
-      <!-- PANEL DERECHO: SENSOR SECUNDARIO / RESPALDO (DS18B20) -->
-      <div class="zone-panel backup-side">
+      <div class="zone-panel ice-side" id="icePanel">
         <div class="zone-header">
-          <span class="zone-title">Zona Secundaria · Sensor DS18B20</span>
-          <span class="tag backup">SONDA DIGITAL · RESPALDO</span>
+          <span class="zone-title">Cámara de Hielo · Sensor DS18B20</span>
+          <span class="tag ice" id="iceStateTag">CICLO HIELO 5H</span>
         </div>
 
-        <div class="metric-box">
-          <div class="metric-label">Temperatura Sonda DS18B20</div>
-          <div class="metric-value" id="dsTemp">-- °C</div>
-          <div class="metric-sub">Medición puntual de temperatura · Bus One-Wire (GPIO 14)</div>
-        </div>
-
-        <div class="metric-box" style="display: flex; justify-content: space-between; align-items: center;">
-          <div>
-            <div class="metric-label">Función en Cadena de Frío</div>
-            <div style="font-size: 0.95rem; font-weight: 700; margin-top: 4px; color: var(--text);">Redundancia térmica y verificación</div>
+        <div class="metrics-row">
+          <div class="metric-box">
+            <div class="metric-label">Temperatura Hielo (DS18B20)</div>
+            <div class="metric-value" id="dsTemp">-- °C</div>
+            <div class="metric-sub">Solo temperatura · Sonda GPIO 14</div>
           </div>
-          <span class="tag">ACTIVO</span>
+
+          <div class="metric-box">
+            <div class="metric-label">Tiempo Restante Hielo</div>
+            <div class="metric-value status-ok" id="iceCountdown">05:00:00</div>
+            <div class="metric-sub" id="iceSubText">Aviso a los 30 min restantes</div>
+          </div>
         </div>
+
+        <button class="btn-reset-ice" onclick="resetIceTimer()">🧊 Hielo Renovado / Agregado (Reiniciar 5 horas)</button>
       </div>
     </div>
 
@@ -234,6 +260,10 @@
     const TOPIC     = "banco_camara_01/telemetria";
     const LOG_INTERVAL_MS = 60000;
 
+    const ICE_DURATION_MS = 5 * 60 * 60 * 1000;
+    const ICE_WARNING_MS  = 30 * 60 * 1000;
+    const STORAGE_KEY     = "bamx_ice_end_time";
+
     let lastSavedTime = 0;
     let alarmEnabled = false;
     let lastBeepTime = 0;
@@ -242,9 +272,8 @@
     const badge = document.getElementById("statusBadge");
     const btnCsv = document.getElementById("btnCsv");
     const btnAlarm = document.getElementById("btnAlarm");
-    const alertBanner = document.getElementById("alertBanner");
 
-    function playBeep(freq = 880, duration = 0.3) {
+    function playBeep(freq = 880, duration = 0.25) {
       if (!alarmEnabled) return;
       try {
         const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -266,6 +295,71 @@
       if (alarmEnabled) playBeep(660, 0.15);
     });
 
+    function getIceEndTime() {
+      let saved = localStorage.getItem(STORAGE_KEY);
+      if (!saved) {
+        saved = Date.now() + ICE_DURATION_MS;
+        localStorage.setItem(STORAGE_KEY, saved);
+      }
+      return Number(saved);
+    }
+
+    function resetIceTimer() {
+      localStorage.setItem(STORAGE_KEY, Date.now() + ICE_DURATION_MS);
+      updateIceCountdown();
+    }
+
+    function formatTime(ms) {
+      const totalSec = Math.max(0, Math.floor(ms / 1000));
+      const hrs  = String(Math.floor(totalSec / 3600)).padStart(2, "0");
+      const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0");
+      const secs = String(totalSec % 60).padStart(2, "0");
+      return `${hrs}:${mins}:${secs}`;
+    }
+
+    function updateIceCountdown() {
+      const endTime = getIceEndTime();
+      const remaining = endTime - Date.now();
+
+      const countdownEl = document.getElementById("iceCountdown");
+      const subTextEl   = document.getElementById("iceSubText");
+      const stateTagEl  = document.getElementById("iceStateTag");
+      const panelEl     = document.getElementById("icePanel");
+      const bannerEl    = document.getElementById("iceBanner");
+      const bannerTxtEl = document.getElementById("iceBannerText");
+
+      panelEl.classList.remove("panel-warning", "panel-expired");
+      bannerEl.classList.remove("warning", "expired");
+
+      if (remaining <= 0) {
+        countdownEl.textContent = "00:00:00";
+        countdownEl.className = "metric-value status-alert";
+        stateTagEl.textContent = "¡CAMBIAR HIELO!";
+        subTextEl.textContent = "Se cumplieron 5h. Reponer hielo urgente.";
+        panelEl.classList.add("panel-expired");
+        bannerEl.classList.add("expired");
+        bannerTxtEl.textContent = "🚨 ADVERTENCIA: Se terminaron las 5 horas del hielo en la cámara DS18B20. ¡Agrega o cambia el hielo ahora!";
+        if (Date.now() - lastBeepTime >= 10000) { lastBeepTime = Date.now(); playBeep(980, 0.4); }
+      } else if (remaining <= ICE_WARNING_MS) {
+        countdownEl.textContent = formatTime(remaining);
+        countdownEl.className = "metric-value status-warn";
+        stateTagEl.textContent = "CAMBIO PRÓXIMO";
+        subTextEl.textContent = "Faltan menos de 30 min";
+        panelEl.classList.add("panel-warning");
+        bannerEl.classList.add("warning");
+        bannerTxtEl.textContent = `⏳ RECORDATORIO: Faltan ${Math.ceil(remaining / 60000)} minutos para renovar el hielo de la cámara DS18B20.`;
+        if (Date.now() - lastBeepTime >= 60000) { lastBeepTime = Date.now(); playBeep(660, 0.25); }
+      } else {
+        countdownEl.textContent = formatTime(remaining);
+        countdownEl.className = "metric-value status-ok";
+        stateTagEl.textContent = "HIELO ACTIVO";
+        const endHour = new Date(endTime).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+        subTextEl.textContent = `Recambio a las ${endHour} hrs`;
+      }
+    }
+    setInterval(updateIceCountdown, 1000);
+    updateIceCountdown();
+
     const ctx = document.getElementById("telemetryChart").getContext("2d");
     const chart = new Chart(ctx, {
       type: "line",
@@ -273,7 +367,7 @@
         labels: [],
         datasets: [
           { label: "Temp SHT31 (°C)", data: [], borderColor: "#006847", backgroundColor: "rgba(0,104,71,0.12)", tension: 0.25 },
-          { label: "Temp DS18B20 (°C)", data: [], borderColor: "#c8750c", backgroundColor: "rgba(200,117,12,0.12)", tension: 0.25 },
+          { label: "Temp Hielo DS18B20 (°C)", data: [], borderColor: "#c8750c", backgroundColor: "rgba(200,117,12,0.12)", tension: 0.25 },
           { label: "Humedad SHT31 (%)", data: [], borderColor: "#0284c7", borderDash: [5, 5], tension: 0.25 }
         ]
       },
@@ -294,16 +388,8 @@
       reconnectPeriod: 3000
     });
 
-    client.on("connect", () => {
-      badge.textContent = "Conectado MQTT";
-      badge.classList.add("online");
-      client.subscribe(TOPIC);
-    });
-
-    client.on("close", () => {
-      badge.textContent = "Desconectado";
-      badge.classList.remove("online");
-    });
+    client.on("connect", () => { badge.textContent = "Conectado MQTT"; badge.classList.add("online"); client.subscribe(TOPIC); });
+    client.on("close", () => { badge.textContent = "Desconectado"; badge.classList.remove("online"); });
 
     client.on("message", (topic, message) => {
       try {
@@ -319,24 +405,13 @@
         document.getElementById("shtHum").textContent  = hSht !== null ? `${Number(hSht).toFixed(1)} %`  : "-- %";
         document.getElementById("dsTemp").textContent  = tDs  !== null ? `${Number(tDs).toFixed(1)} °C`  : "-- °C";
 
-        document.getElementById("dacTempSub").textContent = `Salida PLC (DAC1): ${Number(data.v_temp || 0).toFixed(2)} V`;
-        document.getElementById("dacHumSub").textContent  = `Salida PLC (DAC2): ${Number(data.v_hum || 0).toFixed(2)} V`;
-        document.getElementById("activeSensorTag").textContent = `Sensor Activo PLC: ${data.sensor || "SHT31"}`;
+        document.getElementById("dacTempSub").textContent = `DAC1 PLC: ${Number(data.v_temp || 0).toFixed(2)} V`;
+        document.getElementById("dacHumSub").textContent  = `DAC2 PLC: ${Number(data.v_hum || 0).toFixed(2)} V`;
+        document.getElementById("activeSensorTag").textContent = `PLC: ${data.sensor || "SHT31"}`;
 
         const opEl = document.getElementById("opStatus");
         opEl.textContent = data.estado || "NORMAL";
         opEl.className = data.alerta ? "status-alert" : "status-ok";
-
-        if (data.alerta) {
-          alertBanner.textContent = `🚨 ALERTA DE MONITOREO: ${data.estado || "Condición fuera de rango detectada en la cámara"}`;
-          alertBanner.classList.add("active");
-          if (now - lastBeepTime >= 8000) {
-            lastBeepTime = now;
-            playBeep(920, 0.35);
-          }
-        } else {
-          alertBanner.classList.remove("active");
-        }
 
         if (now - lastSavedTime >= LOG_INTERVAL_MS) {
           lastSavedTime = now;
@@ -358,27 +433,25 @@
             hora: minuteLabel,
             temp_sht31: tSht ?? "",
             hum_sht31: hSht ?? "",
-            temp_ds18b20: tDs ?? "",
-            sensor_plc: data.sensor || "SHT31",
+            temp_hielo_ds18b20: tDs ?? "",
+            tiempo_restante_hielo: document.getElementById("iceCountdown").textContent,
             estado: data.estado || "NORMAL"
           });
 
           btnCsv.textContent = `📥 Descargar CSV (${records.length})`;
           document.getElementById("lastLogText").textContent = `Último registro: ${timeStr}`;
         }
-      } catch (e) {
-        console.error("Error procesando JSON MQTT:", e);
-      }
+      } catch (e) { console.error("Error procesando JSON MQTT:", e); }
     });
 
     btnCsv.addEventListener("click", () => {
       if (!records.length) return alert("Aún no hay registros guardados (espera al primer minuto).");
-      const headers = ["Fecha", "Hora", "Temp_SHT31_C", "Hum_SHT31_%", "Temp_DS18B20_C", "Sensor_Activo_PLC", "Estado"];
-      const rows = records.map(r => [r.fecha, r.hora, r.temp_sht31, r.hum_sht31, r.temp_ds18b20, r.sensor_plc, r.estado].join(","));
+      const headers = ["Fecha", "Hora", "Temp_SHT31_C", "Hum_SHT31_%", "Temp_Hielo_DS18B20_C", "Tiempo_Restante_Hielo", "Estado"];
+      const rows = records.map(r => [r.fecha, r.hora, r.temp_sht31, r.hum_sht31, r.temp_hielo_ds18b20, r.tiempo_restante_hielo, r.estado].join(","));
       const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows].join("\n");
       const link = document.createElement("a");
       link.setAttribute("href", encodeURI(csvContent));
-      link.setAttribute("download", `bitacora_cadena_frio_bamx_${new Date().toISOString().slice(0,10)}.csv`);
+      link.setAttribute("download", `telemetria_hielo_bamx_${new Date().toISOString().slice(0,10)}.csv`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
