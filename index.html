@@ -15,6 +15,8 @@
       --bamx-orange: #c8750c;
       --bamx-red: #d62828;
       --tec-blue: #0039a6;
+      --dew-cyan: #0284c7;
+      --dew-soft: #e0f2fe;
       --bg: #f4f7f6;
       --card: #ffffff;
       --border: #d9e2ec;
@@ -116,19 +118,25 @@
       box-shadow: 0 4px 12px rgba(16, 42, 67, 0.05);
     }
     .zone-panel.ice-side { border-top-color: var(--bamx-orange); }
+    .zone-panel.dew-side {
+      border-top-color: var(--dew-cyan);
+      margin-top: 20px;
+    }
     .zone-panel.panel-warning { border-color: var(--bamx-orange); background: #fffbeb; }
     .zone-panel.panel-expired { border-color: var(--bamx-red); background: #fef2f2; }
 
     .zone-header {
       display: flex; justify-content: space-between; align-items: center;
-      border-bottom: 1px solid var(--border); padding-bottom: 10px;
+      border-bottom: 1px solid var(--border); padding-bottom: 10px; flex-wrap: wrap; gap: 8px;
     }
     .zone-title { font-size: 0.92rem; font-weight: 800; color: var(--bamx-green-dark); text-transform: uppercase; }
+    .zone-title.dew { color: #0369a1; }
     .tag {
       background: var(--bamx-green-soft); color: var(--bamx-green);
       padding: 4px 10px; border-radius: 999px; font-size: 0.74rem; font-weight: 700;
     }
     .tag.ice { background: #fef3c7; color: var(--bamx-orange); }
+    .tag.dew { background: var(--dew-soft); color: #0369a1; }
 
     .metrics-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .metric-box {
@@ -147,6 +155,64 @@
     .status-ok { color: var(--bamx-green); }
     .status-warn { color: var(--bamx-orange); }
     .status-alert { color: var(--bamx-red); }
+    .status-dew { color: var(--dew-cyan); }
+
+    /* Estilos específicos del apartado de Punto de Rocío */
+    .dew-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1.25fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 840px) {
+      .dew-grid { grid-template-columns: 1fr; }
+    }
+    .formula-card {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .formula-title {
+      font-size: 0.78rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      color: #0369a1;
+      margin-bottom: 8px;
+    }
+    .formula-math {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.83rem;
+      color: var(--text);
+      line-height: 1.55;
+      margin-top: 8px;
+    }
+    .dew-meaning {
+      background: #f0f9ff;
+      border: 1px solid #bae6fd;
+      border-radius: 10px;
+      padding: 14px 18px;
+    }
+    .dew-meaning h3 {
+      margin: 0 0 8px;
+      font-size: 0.88rem;
+      color: #0369a1;
+      text-transform: uppercase;
+      font-weight: 800;
+    }
+    .dew-meaning ul {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--text);
+      font-size: 0.88rem;
+      line-height: 1.5;
+    }
+    .dew-meaning li { margin-bottom: 6px; }
+    .dew-meaning li:last-child { margin-bottom: 0; }
 
     .btn-reset-ice {
       background: var(--bamx-orange);
@@ -380,6 +446,44 @@
       </div>
     </div>
 
+    <!-- Apartado Informativo: Punto de Rocío y Condensación -->
+    <div class="zone-panel dew-side">
+      <div class="zone-header">
+        <span class="zone-title dew">Punto de Rocío · Control de Condensación (Fórmula de Magnus)</span>
+        <span class="tag dew" id="dewRiskTag">SIN CONDENSACIÓN EN PRODUCTO</span>
+      </div>
+
+      <div class="dew-grid">
+        <div class="formula-card">
+          <div class="formula-title">Cálculo en tiempo real (SHT31)</div>
+          <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 10px;">
+            <div>
+              <div class="metric-label">Punto de Rocío (T<sub>d</sub>)</div>
+              <div class="metric-value status-dew" id="dewPointVal">0.3 °C</div>
+            </div>
+            <div style="text-align: right;">
+              <div class="metric-label">Margen sobre rocío</div>
+              <div style="font-size: 1.25rem; font-weight: 800; margin-top: 4px;" id="dewMarginVal" class="status-ok">+5.2 °C</div>
+            </div>
+          </div>
+          <div class="formula-math" id="dewFormulaLive">
+            Datos base: T = 5.5 °C (SHT31), HR = 69.3 % · Constantes Magnus: a = 17.62, b = 243.12 °C<br />
+            γ = ln(HR / 100) + (17.62 · T) / (243.12 + T) = 0.0231<br />
+            T<sub>d</sub> = (243.12 · γ) / (17.62 − γ) ≈ <strong>0.3 °C</strong>
+          </div>
+        </div>
+
+        <div class="dew-meaning">
+          <h3>Qué significa para la cámara frigorífica</h3>
+          <ul>
+            <li>El punto de rocío es la temperatura a la que una superficie empieza a condensar agua. Dentro de la cámara es de <strong id="dewTextPoint">unos 0.3 °C</strong>.</li>
+            <li>El aire (<strong id="dewTextAir">5.5 °C</strong>) y la sonda del hielo (<strong id="dewTextProbe">4.5 °C</strong>) están <strong id="dewTextDiff">unos 4 a 5 °C por encima</strong>, así que el alimento y las paredes no deberían mojarse.</li>
+            <li>El hielo mismo está a unos <strong>0 °C</strong>, por debajo del rocío. Es normal que se condense un poco de agua sobre él o en la bolsa, pero no sobre el producto.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
     <div class="chart-box">
       <canvas id="telemetryChart"></canvas>
     </div>
@@ -425,7 +529,7 @@
     const TOPIC_ICE       = "banco_camara_01/hielo";
 
     const LOG_INTERVAL_MS = 60000;
-    const ADMIN_PASSWORD  = "bamx2026"; // Contraseña para borrar el historial
+    const ADMIN_PASSWORD  = "bamx2026";
 
     const ICE_DURATION_MS = 5 * 60 * 60 * 1000;
     const ICE_WARNING_MS  = 30 * 60 * 1000;
@@ -481,6 +585,61 @@
       btnAlarm.textContent = alarmEnabled ? "🔕 Silenciar Alarma" : "🔊 Activar Alarma";
       if (alarmEnabled) playBeep(660, 0.15);
     });
+
+    // ==========================================
+    // CÁLCULO DINÁMICO DEL PUNTO DE ROCÍO (MAGNUS)
+    // ==========================================
+    function updateDewPointSection(tAir, hr, tProbe) {
+      if (tAir === null || hr === null || hr <= 0) return;
+
+      const T  = Number(tAir);
+      const RH = Number(hr);
+      const a  = 17.62;
+      const b  = 243.12;
+
+      const gamma = Math.log(RH / 100) + (a * T) / (b + T);
+      const td    = (b * gamma) / (a - gamma);
+      const diffAir = T - td;
+
+      document.getElementById("dewPointVal").textContent  = `${td.toFixed(1)} °C`;
+      document.getElementById("dewMarginVal").textContent = `${diffAir >= 0 ? "+" : ""}${diffAir.toFixed(1)} °C`;
+
+      const marginEl = document.getElementById("dewMarginVal");
+      const riskTag  = document.getElementById("dewRiskTag");
+      if (diffAir <= 1.5) {
+        marginEl.className = "status-alert";
+        riskTag.textContent = "RIESGO DE CONDENSACIÓN";
+        riskTag.style.background = "#fee2e2";
+        riskTag.style.color = "#991b1b";
+      } else {
+        marginEl.className = "status-ok";
+        riskTag.textContent = "SIN CONDENSACIÓN EN PRODUCTO";
+        riskTag.style.background = "var(--dew-soft)";
+        riskTag.style.color = "#0369a1";
+      }
+
+      document.getElementById("dewFormulaLive").innerHTML =
+        `Datos actuales: T = ${T.toFixed(1)} °C (SHT31), HR = ${RH.toFixed(1)} % · Magnus: a = 17.62, b = 243.12 °C<br />` +
+        `γ = ln(${RH.toFixed(1)} / 100) + (17.62 · ${T.toFixed(1)}) / (243.12 + ${T.toFixed(1)}) = ${gamma.toFixed(4)}<br />` +
+        `T<sub>d</sub> = (243.12 · ${gamma.toFixed(4)}) / (17.62 − ${gamma.toFixed(4)}) ≈ <strong>${td.toFixed(1)} °C</strong>`;
+
+      document.getElementById("dewTextPoint").textContent = `${td.toFixed(1)} °C`;
+      document.getElementById("dewTextAir").textContent   = `${T.toFixed(1)} °C`;
+
+      if (tProbe !== null && !isNaN(Number(tProbe))) {
+        const Tp = Number(tProbe);
+        const diffProbe = Tp - td;
+        const minMargin = Math.min(diffAir, diffProbe);
+        const maxMargin = Math.max(diffAir, diffProbe);
+        document.getElementById("dewTextProbe").textContent = `${Tp.toFixed(1)} °C`;
+        document.getElementById("dewTextDiff").textContent  =
+          `unos ${minMargin.toFixed(1)} a ${maxMargin.toFixed(1)} °C por encima`;
+      } else {
+        document.getElementById("dewTextProbe").textContent = `-- °C`;
+        document.getElementById("dewTextDiff").textContent  =
+          `unos ${diffAir.toFixed(1)} °C por encima`;
+      }
+    }
 
     // ==========================================
     // CONTROL DE HIELO SINCRONIZADO Y BLOQUEADO
@@ -620,6 +779,7 @@
       if (records.length > 0) {
         const ultimo = records[records.length - 1];
         document.getElementById("lastLogText").textContent = `Último: ${ultimo.f} ${ultimo.h}`;
+        updateDewPointSection(ultimo.ts, ultimo.hs, ultimo.td);
       } else {
         document.getElementById("lastLogText").textContent = "Guardando 1 punto/min";
       }
@@ -708,6 +868,9 @@
           document.getElementById("dacHumSub").textContent  = `PWM18 PLC: ${Number(data.v_hum || 0).toFixed(2)} V`;
           document.getElementById("activeSensorTag").textContent = `PLC: ${data.sensor || "SHT31"}`;
 
+          // Actualizar apartado de Punto de Rocío en vivo
+          updateDewPointSection(tSht, hSht, tDs);
+
           const opEl = document.getElementById("opStatus");
           opEl.textContent = data.estado || "NORMAL";
           opEl.className = data.alerta ? "status-alert" : "status-ok";
@@ -766,7 +929,7 @@
 
     btnClear.addEventListener("click", () => {
       const clave = prompt("Ingresa la contraseña de administrador para borrar el historial:");
-      if (clave === null) return; // Usuario canceló
+      if (clave === null) return;
       if (clave !== ADMIN_PASSWORD) {
         alert("Contraseña incorrecta. No se borraron los datos.");
         return;
