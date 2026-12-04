@@ -290,13 +290,13 @@
       <img src="img/Logo-RED-BAMX_Mesa-de-trabajo-1.png" alt="Logo Red BAMX" class="brand-img" />
       <div>
         <h1>Tablero de Telemetría y Control de Hielo</h1>
-        <div class="subtitle">Cámara Principal (SHT31) · Cámara de Hielo (DS18B20) · Registro compartido cada 1 min</div>
+        <div class="subtitle">Cámara Principal (SHT31) · Cámara de Hielo (DS18B20) · Historial continuo acumulado</div>
       </div>
     </div>
     <div class="actions">
       <button id="btnAlarm" class="btn-alarm">🔊 Activar Alarma</button>
       <button id="btnCsv" class="btn-csv">📥 Descargar CSV (0)</button>
-      <button id="btnClear" class="btn-clear" title="Reiniciar registros compartidos">🗑️ Limpiar</button>
+      <button id="btnClear" class="btn-clear" title="Borrar todo el historial guardado">🗑️ Limpiar</button>
       <button id="btnInfo" class="btn-info" title="Créditos del proyecto">ℹ️ Equipo</button>
       <span id="statusBadge" class="badge">Desconectado</span>
     </div>
@@ -413,17 +413,18 @@
     const TOPIC_ICE       = "banco_camara_01/hielo";
 
     const LOG_INTERVAL_MS = 60000;
-    const MAX_RECORDS     = 720; // Hasta 12 horas compartidas (1 registro/min)
 
     const ICE_DURATION_MS = 5 * 60 * 60 * 1000;
     const ICE_WARNING_MS  = 30 * 60 * 1000;
-    const STORAGE_KEY     = "bamx_ice_end_time";
+    const STORAGE_KEY_ICE = "bamx_ice_end_time";
+    const STORAGE_KEY_CSV = "bamx_persistent_csv_v1";
 
-    let lastSavedTime = 0;
-    let alarmEnabled  = false;
-    let lastBeepTime  = 0;
-    let records       = [];
-    let sharedIceEndTime = Number(localStorage.getItem(STORAGE_KEY)) || 0;
+    let lastSavedTime    = 0;
+    let alarmEnabled     = false;
+    let lastBeepTime     = 0;
+    let historySynced    = false;
+    let records          = JSON.parse(localStorage.getItem(STORAGE_KEY_CSV)) || [];
+    let sharedIceEndTime = Number(localStorage.getItem(STORAGE_KEY_ICE)) || 0;
 
     const badge       = document.getElementById("statusBadge");
     const btnCsv      = document.getElementById("btnCsv");
@@ -475,7 +476,7 @@
     function getIceEndTime() {
       if (!sharedIceEndTime) {
         sharedIceEndTime = Date.now() + ICE_DURATION_MS;
-        localStorage.setItem(STORAGE_KEY, sharedIceEndTime);
+        localStorage.setItem(STORAGE_KEY_ICE, sharedIceEndTime);
       }
       return sharedIceEndTime;
     }
@@ -487,7 +488,7 @@
       }
 
       sharedIceEndTime = Date.now() + ICE_DURATION_MS;
-      localStorage.setItem(STORAGE_KEY, sharedIceEndTime);
+      localStorage.setItem(STORAGE_KEY_ICE, sharedIceEndTime);
 
       if (client && client.connected) {
         client.publish(TOPIC_ICE, JSON.stringify({ fin: sharedIceEndTime }), { retain: true });
@@ -555,7 +556,7 @@
     updateIceCountdown();
 
     // ==========================================
-    // GRÁFICA Y RECONSTRUCCIÓN DESDE HISTORIAL
+    // GRÁFICA Y FUSIÓN CONTINUA SIN BORRADO
     // ==========================================
     const ctx = document.getElementById("telemetryChart").getContext("2d");
     const chart = new Chart(ctx, {
@@ -579,7 +580,26 @@
       }
     });
 
+    function mergeAndSaveRecords(incomingList) {
+      if (!Array.isArray(incomingList) || incomingList.length === 0) return;
+
+      const map = new Map();
+      // Conservar TODOS los registros previos sin recortar
+      records.forEach(r => map.set(`${r.f}_${r.h}`, r));
+      incomingList.forEach(r => map.set(`${r.f}_${r.h}`, r));
+
+      records = Array.from(map.values());
+      try {
+        localStorage.setItem(STORAGE_KEY_CSV, JSON.stringify(records));
+      } catch (e) {
+        console.warn("Almacenamiento local lleno:", e);
+      }
+      syncChartAndCounter();
+    }
+
     function syncChartAndCounter() {
+      // En la gráfica mostramos los últimos 60 puntos para que no se amontone,
+      // pero "records" conserva el 100% del historial para el CSV.
       const recientes = records.slice(-60);
       chart.data.labels = recientes.map(r => r.h);
       chart.data.datasets[0].data = recientes.map(r => r.ts === "" ? null : r.ts);
@@ -590,11 +610,14 @@
       btnCsv.textContent = `📥 Descargar CSV (${records.length})`;
       if (records.length > 0) {
         const ultimo = records[records.length - 1];
-        document.getElementById("lastLogText").textContent = `Último registro: ${ultimo.h}`;
+        document.getElementById("lastLogText").textContent = `Último: ${ultimo.f} ${ultimo.h}`;
       } else {
         document.getElementById("lastLogText").textContent = "Guardando 1 punto/min";
       }
     }
+
+    // Cargar de inmediato los datos acumulados en este navegador
+    syncChartAndCounter();
 
     // ==========================================
     // CONEXIÓN MQTT Y SINCRONIZACIÓN GLOBAL
@@ -608,7 +631,16 @@
     client.on("connect", () => {
       badge.textContent = "Conectado MQTT";
       badge.classList.add("online");
-      client.subscribe([TOPIC_TELEMETRY, TOPIC_HISTORY, TOPIC_ICE]);
+      client.subscribe([TOPIC_HISTORY, TOPIC_ICE, TOPIC_TELEMETRY]);
+
+      // Esperar 2 segundos para recibir el historial retenido antes de permitir nuevos guardados
+      setTimeout(() => {
+        historySynced = true;
+        // Si este navegador tenía historial acumulado y el broker estaba vacío, subirlo
+        if (records.length > 0) {
+          client.publish(TOPIC_HISTORY, JSON.stringify(records), { retain: true });
+        }
+      }, 2000);
     });
 
     client.on("close", () => {
@@ -621,25 +653,43 @@
         const raw = message.toString();
         if (!raw) return;
 
+        // 1. Sincronización de historial acumulado (solo borra si recibe orden explícita clear: true)
         if (topic === TOPIC_HISTORY) {
-          const incoming = JSON.parse(raw);
-          if (Array.isArray(incoming)) {
-            records = incoming;
+          const parsed = JSON.parse(raw);
+
+          if (parsed && parsed.clear === true) {
+            records = [];
+            lastSavedTime = 0;
+            localStorage.setItem(STORAGE_KEY_CSV, JSON.stringify([]));
             syncChartAndCounter();
+            historySynced = true;
+            return;
           }
+
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const totalAntes = records.length;
+            mergeAndSaveRecords(parsed);
+            // Si el respaldo local tenía registros extra que el broker aún no tenía, actualizar la nube
+            if (records.length > parsed.length && records.length >= totalAntes && client.connected) {
+              client.publish(TOPIC_HISTORY, JSON.stringify(records), { retain: true });
+            }
+          }
+          historySynced = true;
           return;
         }
 
+        // 2. Sincronización de tiempo de hielo
         if (topic === TOPIC_ICE) {
           const iceData = JSON.parse(raw);
           if (iceData.fin) {
             sharedIceEndTime = Number(iceData.fin);
-            localStorage.setItem(STORAGE_KEY, sharedIceEndTime);
+            localStorage.setItem(STORAGE_KEY_ICE, sharedIceEndTime);
             updateIceCountdown();
           }
           return;
         }
 
+        // 3. Telemetría en vivo del ESP32
         if (topic === TOPIC_TELEMETRY) {
           const data = JSON.parse(raw);
           const now = Date.now();
@@ -665,25 +715,26 @@
             playBeep(880, 0.3);
           }
 
-          if (records.length === 0 || (now - lastSavedTime >= LOG_INTERVAL_MS)) {
-            lastSavedTime = now;
-            const minuteLabel = new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+          if (!historySynced) return;
 
-            records.push({
-              f: new Date().toLocaleDateString("es-MX"),
+          const fechaHoy    = new Date().toLocaleDateString("es-MX");
+          const minuteLabel = new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+          const yaExisteEsteMinuto = records.some(r => r.f === fechaHoy && r.h === minuteLabel);
+
+          if (!yaExisteEsteMinuto && (records.length === 0 || (now - lastSavedTime >= LOG_INTERVAL_MS))) {
+            lastSavedTime = now;
+
+            const nuevoPunto = [{
+              f: fechaHoy,
               h: minuteLabel,
               ts: tSht ?? "",
               hs: hSht ?? "",
               td: tDs ?? "",
               tr: document.getElementById("iceCountdown").textContent,
               e: data.estado || "NORMAL"
-            });
+            }];
 
-            if (records.length > MAX_RECORDS) {
-              records.shift();
-            }
-
-            syncChartAndCounter();
+            mergeAndSaveRecords(nuevoPunto);
 
             if (client.connected) {
               client.publish(TOPIC_HISTORY, JSON.stringify(records), { retain: true });
@@ -696,7 +747,7 @@
     });
 
     // ==========================================
-    // DESCARGAR CSV Y LIMPIAR HISTORIAL
+    // DESCARGAR CSV COMPLETO Y REINICIO EXPLÍCITO
     // ==========================================
     btnCsv.addEventListener("click", () => {
       if (!records.length) return alert("Aún no hay registros guardados.");
@@ -712,12 +763,14 @@
     });
 
     btnClear.addEventListener("click", () => {
-      if (!confirm("¿Reiniciar el historial compartido en todos los dispositivos?")) return;
+      if (!confirm("¿Seguro que deseas borrar TODO el historial del CSV en todos los dispositivos?")) return;
       records = [];
       lastSavedTime = 0;
+      localStorage.setItem(STORAGE_KEY_CSV, JSON.stringify([]));
       syncChartAndCounter();
       if (client && client.connected) {
-        client.publish(TOPIC_HISTORY, JSON.stringify([]), { retain: true });
+        // Envía señal explícita de borrado a todos los dispositivos y limpia el tópico retenido
+        client.publish(TOPIC_HISTORY, JSON.stringify({ clear: true }), { retain: true });
       }
     });
   </script>
