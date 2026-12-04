@@ -59,9 +59,11 @@
       border: none; border-radius: 999px; padding: 9px 16px; font-weight: 700; font-size: 0.84rem;
     }
     button { cursor: pointer; color: white; transition: transform 0.1s, opacity 0.2s; }
-    button:hover { opacity: 0.92; transform: translateY(-1px); }
+    button:hover:not(:disabled) { opacity: 0.92; transform: translateY(-1px); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
     .btn-alarm { background: var(--bamx-orange); }
     .btn-csv { background: var(--bamx-green); }
+    .btn-clear { background: #64748b; }
     .badge { background: var(--bamx-red); color: white; }
     .badge.online { background: var(--bamx-green); }
 
@@ -175,12 +177,13 @@
       <img src="img/Logo-RED-BAMX_Mesa-de-trabajo-1.png" alt="Logo Red BAMX" class="brand-img" />
       <div>
         <h1>Tablero de Telemetría y Control de Hielo</h1>
-        <div class="subtitle">Cámara Principal (SHT31) · Cámara de Hielo (DS18B20) · Registro cada 1 min</div>
+        <div class="subtitle">Cámara Principal (SHT31) · Cámara de Hielo (DS18B20) · Registro compartido cada 1 min</div>
       </div>
     </div>
     <div class="actions">
       <button id="btnAlarm" class="btn-alarm">🔊 Activar Alarma</button>
       <button id="btnCsv" class="btn-csv">📥 Descargar CSV (0)</button>
+      <button id="btnClear" class="btn-clear" title="Reiniciar registros compartidos">🗑️ Limpiar</button>
       <span id="statusBadge" class="badge">Desconectado</span>
     </div>
   </header>
@@ -188,7 +191,7 @@
   <div class="container">
     <div id="iceBanner" class="ice-banner">
       <span id="iceBannerText"></span>
-      <button onclick="resetIceTimer()" style="background: var(--bamx-green); border-radius: 8px;">
+      <button id="btnBannerResetIce" onclick="resetIceTimer()" style="background: var(--bamx-green); border-radius: 8px;">
         🧊 Ya cambié el hielo (Reiniciar 5h)
       </button>
     </div>
@@ -204,13 +207,13 @@
           <div class="metric-box">
             <div class="metric-label">Temperatura SHT31</div>
             <div class="metric-value" id="shtTemp">-- °C</div>
-            <div class="metric-sub" id="dacTempSub">DAC1 PLC: 0.00 V</div>
+            <div class="metric-sub" id="dacTempSub">PWM19 PLC: 0.00 V</div>
           </div>
 
           <div class="metric-box">
             <div class="metric-label">Humedad Relativa</div>
             <div class="metric-value" id="shtHum">-- %</div>
-            <div class="metric-sub" id="dacHumSub">DAC2 PLC: 0.00 V</div>
+            <div class="metric-sub" id="dacHumSub">PWM18 PLC: 0.00 V</div>
           </div>
         </div>
 
@@ -246,7 +249,9 @@
           </div>
         </div>
 
-        <button class="btn-reset-ice" onclick="resetIceTimer()">🧊 Hielo Renovado / Agregado (Reiniciar 5 horas)</button>
+        <button id="btnResetIce" class="btn-reset-ice" onclick="resetIceTimer()">
+          🧊 Hielo Renovado / Agregado (Reiniciar 5 horas)
+        </button>
       </div>
     </div>
 
@@ -256,22 +261,29 @@
   </div>
 
   <script>
-    const BROKER_WS = "wss://test.mosquitto.org:8081/mqtt";
-    const TOPIC     = "banco_camara_01/telemetria";
+    const BROKER_WS       = "wss://test.mosquitto.org:8081/mqtt";
+    const TOPIC_TELEMETRY = "banco_camara_01/telemetria";
+    const TOPIC_HISTORY   = "banco_camara_01/historial";
+    const TOPIC_ICE       = "banco_camara_01/hielo";
+
     const LOG_INTERVAL_MS = 60000;
+    const MAX_RECORDS     = 720; // Hasta 12 horas compartidas (1 registro/min)
 
     const ICE_DURATION_MS = 5 * 60 * 60 * 1000;
     const ICE_WARNING_MS  = 30 * 60 * 1000;
     const STORAGE_KEY     = "bamx_ice_end_time";
 
     let lastSavedTime = 0;
-    let alarmEnabled = false;
-    let lastBeepTime = 0;
-    const records = [];
+    let alarmEnabled  = false;
+    let lastBeepTime  = 0;
+    let records       = [];
+    let sharedIceEndTime = Number(localStorage.getItem(STORAGE_KEY)) || 0;
 
-    const badge = document.getElementById("statusBadge");
-    const btnCsv = document.getElementById("btnCsv");
-    const btnAlarm = document.getElementById("btnAlarm");
+    const badge       = document.getElementById("statusBadge");
+    const btnCsv      = document.getElementById("btnCsv");
+    const btnAlarm    = document.getElementById("btnAlarm");
+    const btnClear    = document.getElementById("btnClear");
+    const btnResetIce = document.getElementById("btnResetIce");
 
     function playBeep(freq = 880, duration = 0.25) {
       if (!alarmEnabled) return;
@@ -295,17 +307,31 @@
       if (alarmEnabled) playBeep(660, 0.15);
     });
 
+    // ==========================================
+    // CONTROL DE HIELO SINCRONIZADO Y BLOQUEADO
+    // ==========================================
     function getIceEndTime() {
-      let saved = localStorage.getItem(STORAGE_KEY);
-      if (!saved) {
-        saved = Date.now() + ICE_DURATION_MS;
-        localStorage.setItem(STORAGE_KEY, saved);
+      if (!sharedIceEndTime) {
+        sharedIceEndTime = Date.now() + ICE_DURATION_MS;
+        localStorage.setItem(STORAGE_KEY, sharedIceEndTime);
       }
-      return Number(saved);
+      return sharedIceEndTime;
     }
 
     function resetIceTimer() {
-      localStorage.setItem(STORAGE_KEY, Date.now() + ICE_DURATION_MS);
+      // Bloqueo: no permite reiniciar si aún queda tiempo restante
+      if (Date.now() < getIceEndTime()) {
+        alert("El ciclo de hielo de 5 horas aún está activo. Podrás reiniciarlo cuando llegue a 00:00:00.");
+        return;
+      }
+
+      sharedIceEndTime = Date.now() + ICE_DURATION_MS;
+      localStorage.setItem(STORAGE_KEY, sharedIceEndTime);
+
+      // Publicar con retain = true para sincronizar en todos los dispositivos
+      if (client && client.connected) {
+        client.publish(TOPIC_ICE, JSON.stringify({ fin: sharedIceEndTime }), { retain: true });
+      }
       updateIceCountdown();
     }
 
@@ -318,7 +344,7 @@
     }
 
     function updateIceCountdown() {
-      const endTime = getIceEndTime();
+      const endTime   = getIceEndTime();
       const remaining = endTime - Date.now();
 
       const countdownEl = document.getElementById("iceCountdown");
@@ -332,6 +358,10 @@
       bannerEl.classList.remove("warning", "expired");
 
       if (remaining <= 0) {
+        // Tiempo cumplido: desbloquear botón para permitir renovación
+        btnResetIce.disabled = false;
+        btnResetIce.textContent = "🧊 Hielo Renovado / Agregado (Reiniciar 5 horas)";
+
         countdownEl.textContent = "00:00:00";
         countdownEl.className = "metric-value status-alert";
         stateTagEl.textContent = "¡CAMBIAR HIELO!";
@@ -340,26 +370,35 @@
         bannerEl.classList.add("expired");
         bannerTxtEl.textContent = "🚨 ADVERTENCIA: Se terminaron las 5 horas del hielo en la cámara DS18B20. ¡Agrega o cambia el hielo ahora!";
         if (Date.now() - lastBeepTime >= 10000) { lastBeepTime = Date.now(); playBeep(980, 0.4); }
-      } else if (remaining <= ICE_WARNING_MS) {
-        countdownEl.textContent = formatTime(remaining);
-        countdownEl.className = "metric-value status-warn";
-        stateTagEl.textContent = "CAMBIO PRÓXIMO";
-        subTextEl.textContent = "Faltan menos de 30 min";
-        panelEl.classList.add("panel-warning");
-        bannerEl.classList.add("warning");
-        bannerTxtEl.textContent = `⏳ RECORDATORIO: Faltan ${Math.ceil(remaining / 60000)} minutos para renovar el hielo de la cámara DS18B20.`;
-        if (Date.now() - lastBeepTime >= 60000) { lastBeepTime = Date.now(); playBeep(660, 0.25); }
       } else {
-        countdownEl.textContent = formatTime(remaining);
-        countdownEl.className = "metric-value status-ok";
-        stateTagEl.textContent = "HIELO ACTIVO";
-        const endHour = new Date(endTime).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
-        subTextEl.textContent = `Recambio a las ${endHour} hrs`;
+        // Tiempo activo: bloquear botón para que nadie lo reinicie antes de tiempo
+        btnResetIce.disabled = true;
+        btnResetIce.textContent = "🔒 Ciclo en curso (Bloqueado hasta 00:00:00)";
+
+        if (remaining <= ICE_WARNING_MS) {
+          countdownEl.textContent = formatTime(remaining);
+          countdownEl.className = "metric-value status-warn";
+          stateTagEl.textContent = "CAMBIO PRÓXIMO";
+          subTextEl.textContent = "Faltan menos de 30 min";
+          panelEl.classList.add("panel-warning");
+          bannerEl.classList.add("warning");
+          bannerTxtEl.textContent = `⏳ RECORDATORIO: Faltan ${Math.ceil(remaining / 60000)} minutos para renovar el hielo de la cámara DS18B20.`;
+          if (Date.now() - lastBeepTime >= 60000) { lastBeepTime = Date.now(); playBeep(660, 0.25); }
+        } else {
+          countdownEl.textContent = formatTime(remaining);
+          countdownEl.className = "metric-value status-ok";
+          stateTagEl.textContent = "HIELO ACTIVO";
+          const endHour = new Date(endTime).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+          subTextEl.textContent = `Recambio a las ${endHour} hrs`;
+        }
       }
     }
     setInterval(updateIceCountdown, 1000);
     updateIceCountdown();
 
+    // ==========================================
+    // GRÁFICA Y RECONSTRUCCIÓN DESDE HISTORIAL
+    // ==========================================
     const ctx = document.getElementById("telemetryChart").getContext("2d");
     const chart = new Chart(ctx, {
       type: "line",
@@ -382,79 +421,150 @@
       }
     });
 
+    function syncChartAndCounter() {
+      const recientes = records.slice(-60);
+      chart.data.labels = recientes.map(r => r.h);
+      chart.data.datasets[0].data = recientes.map(r => r.ts === "" ? null : r.ts);
+      chart.data.datasets[1].data = recientes.map(r => r.td === "" ? null : r.td);
+      chart.data.datasets[2].data = recientes.map(r => r.hs === "" ? null : r.hs);
+      chart.update();
+
+      btnCsv.textContent = `📥 Descargar CSV (${records.length})`;
+      if (records.length > 0) {
+        const ultimo = records[records.length - 1];
+        document.getElementById("lastLogText").textContent = `Último registro: ${ultimo.h}`;
+      } else {
+        document.getElementById("lastLogText").textContent = "Guardando 1 punto/min";
+      }
+    }
+
+    // ==========================================
+    // CONEXIÓN MQTT Y SINCRONIZACIÓN GLOBAL
+    // ==========================================
     const client = mqtt.connect(BROKER_WS, {
       clientId: "BamX_Web_" + Math.random().toString(16).substring(2, 8),
       clean: true,
       reconnectPeriod: 3000
     });
 
-    client.on("connect", () => { badge.textContent = "Conectado MQTT"; badge.classList.add("online"); client.subscribe(TOPIC); });
-    client.on("close", () => { badge.textContent = "Desconectado"; badge.classList.remove("online"); });
+    client.on("connect", () => {
+      badge.textContent = "Conectado MQTT";
+      badge.classList.add("online");
+      client.subscribe([TOPIC_TELEMETRY, TOPIC_HISTORY, TOPIC_ICE]);
+    });
+
+    client.on("close", () => {
+      badge.textContent = "Desconectado";
+      badge.classList.remove("online");
+    });
 
     client.on("message", (topic, message) => {
       try {
-        const data = JSON.parse(message.toString());
-        const now = Date.now();
-        const timeStr = new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        const raw = message.toString();
+        if (!raw) return;
 
-        const tSht = data.temp_sht ?? data.temp ?? null;
-        const hSht = data.hum_sht  ?? data.hum  ?? null;
-        const tDs  = data.temp_ds  ?? null;
-
-        document.getElementById("shtTemp").textContent = tSht !== null ? `${Number(tSht).toFixed(1)} °C` : "-- °C";
-        document.getElementById("shtHum").textContent  = hSht !== null ? `${Number(hSht).toFixed(1)} %`  : "-- %";
-        document.getElementById("dsTemp").textContent  = tDs  !== null ? `${Number(tDs).toFixed(1)} °C`  : "-- °C";
-
-        document.getElementById("dacTempSub").textContent = `DAC1 PLC: ${Number(data.v_temp || 0).toFixed(2)} V`;
-        document.getElementById("dacHumSub").textContent  = `DAC2 PLC: ${Number(data.v_hum || 0).toFixed(2)} V`;
-        document.getElementById("activeSensorTag").textContent = `PLC: ${data.sensor || "SHT31"}`;
-
-        const opEl = document.getElementById("opStatus");
-        opEl.textContent = data.estado || "NORMAL";
-        opEl.className = data.alerta ? "status-alert" : "status-ok";
-
-        if (now - lastSavedTime >= LOG_INTERVAL_MS) {
-          lastSavedTime = now;
-          const minuteLabel = new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
-
-          chart.data.labels.push(minuteLabel);
-          chart.data.datasets[0].data.push(tSht);
-          chart.data.datasets[1].data.push(tDs);
-          chart.data.datasets[2].data.push(hSht);
-
-          if (chart.data.labels.length > 60) {
-            chart.data.labels.shift();
-            chart.data.datasets.forEach(ds => ds.data.shift());
+        // 1. Recibir historial compartido al abrir en cualquier dispositivo
+        if (topic === TOPIC_HISTORY) {
+          const incoming = JSON.parse(raw);
+          if (Array.isArray(incoming)) {
+            records = incoming;
+            syncChartAndCounter();
           }
-          chart.update();
-
-          records.push({
-            fecha: new Date().toLocaleDateString("es-MX"),
-            hora: minuteLabel,
-            temp_sht31: tSht ?? "",
-            hum_sht31: hSht ?? "",
-            temp_hielo_ds18b20: tDs ?? "",
-            tiempo_restante_hielo: document.getElementById("iceCountdown").textContent,
-            estado: data.estado || "NORMAL"
-          });
-
-          btnCsv.textContent = `📥 Descargar CSV (${records.length})`;
-          document.getElementById("lastLogText").textContent = `Último registro: ${timeStr}`;
+          return;
         }
-      } catch (e) { console.error("Error procesando JSON MQTT:", e); }
+
+        // 2. Recibir tiempo de hielo compartido
+        if (topic === TOPIC_ICE) {
+          const iceData = JSON.parse(raw);
+          if (iceData.fin) {
+            sharedIceEndTime = Number(iceData.fin);
+            localStorage.setItem(STORAGE_KEY, sharedIceEndTime);
+            updateIceCountdown();
+          }
+          return;
+        }
+
+        // 3. Telemetría en vivo del ESP32
+        if (topic === TOPIC_TELEMETRY) {
+          const data = JSON.parse(raw);
+          const now = Date.now();
+
+          const tSht = data.temp_sht ?? data.temp ?? null;
+          const hSht = data.hum_sht  ?? data.hum  ?? null;
+          const tDs  = data.temp_ds  ?? null;
+
+          document.getElementById("shtTemp").textContent = tSht !== null ? `${Number(tSht).toFixed(1)} °C` : "-- °C";
+          document.getElementById("shtHum").textContent  = hSht !== null ? `${Number(hSht).toFixed(1)} %`  : "-- %";
+          document.getElementById("dsTemp").textContent  = tDs  !== null ? `${Number(tDs).toFixed(1)} °C`  : "-- °C";
+
+          document.getElementById("dacTempSub").textContent = `PWM19 PLC: ${Number(data.v_temp || 0).toFixed(2)} V`;
+          document.getElementById("dacHumSub").textContent  = `PWM18 PLC: ${Number(data.v_hum || 0).toFixed(2)} V`;
+          document.getElementById("activeSensorTag").textContent = `PLC: ${data.sensor || "SHT31"}`;
+
+          const opEl = document.getElementById("opStatus");
+          opEl.textContent = data.estado || "NORMAL";
+          opEl.className = data.alerta ? "status-alert" : "status-ok";
+
+          if (data.alerta && (now - lastBeepTime >= 5000)) {
+            lastBeepTime = now;
+            playBeep(880, 0.3);
+          }
+
+          // Guardar primer registro de inmediato o cada 1 minuto y publicar con retain=true
+          if (records.length === 0 || (now - lastSavedTime >= LOG_INTERVAL_MS)) {
+            lastSavedTime = now;
+            const minuteLabel = new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+
+            records.push({
+              f: new Date().toLocaleDateString("es-MX"),
+              h: minuteLabel,
+              ts: tSht ?? "",
+              hs: hSht ?? "",
+              td: tDs ?? "",
+              tr: document.getElementById("iceCountdown").textContent,
+              e: data.estado || "NORMAL"
+            });
+
+            if (records.length > MAX_RECORDS) {
+              records.shift();
+            }
+
+            syncChartAndCounter();
+
+            if (client.connected) {
+              client.publish(TOPIC_HISTORY, JSON.stringify(records), { retain: true });
+            }
+          }
+        }
+      } catch (e) {
+        console.error("Error procesando JSON MQTT:", e);
+      }
     });
 
+    // ==========================================
+    // DESCARGAR CSV Y LIMPIAR HISTORIAL
+    // ==========================================
     btnCsv.addEventListener("click", () => {
-      if (!records.length) return alert("Aún no hay registros guardados (espera al primer minuto).");
+      if (!records.length) return alert("Aún no hay registros guardados.");
       const headers = ["Fecha", "Hora", "Temp_SHT31_C", "Hum_SHT31_%", "Temp_Hielo_DS18B20_C", "Tiempo_Restante_Hielo", "Estado"];
-      const rows = records.map(r => [r.fecha, r.hora, r.temp_sht31, r.hum_sht31, r.temp_hielo_ds18b20, r.tiempo_restante_hielo, r.estado].join(","));
-      const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows].join("\n");
+      const rows = records.map(r => [r.f, r.h, r.ts, r.hs, r.td, r.tr, r.e].join(","));
+      const csvContent = "data:text/csv;charset=utf-8,\uFEFF" + [headers.join(","), ...rows].join("\n");
       const link = document.createElement("a");
       link.setAttribute("href", encodeURI(csvContent));
       link.setAttribute("download", `telemetria_hielo_bamx_${new Date().toISOString().slice(0,10)}.csv`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+    });
+
+    btnClear.addEventListener("click", () => {
+      if (!confirm("¿Reiniciar el historial compartido en todos los dispositivos?")) return;
+      records = [];
+      lastSavedTime = 0;
+      syncChartAndCounter();
+      if (client && client.connected) {
+        client.publish(TOPIC_HISTORY, JSON.stringify([]), { retain: true });
+      }
     });
   </script>
 </body>
