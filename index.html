@@ -408,4 +408,381 @@
           <li><span>Estefanía Castro Molina</span><span class="matricula">A01255883</span></li>
           <li><span>Brenda Camila Domínguez López</span><span class="matricula">A01255802</span></li>
           <li><span>Ivan Ernesto Machado Flores</span><span class="matricula">A01255955</span></li>
-          <li><span>Ignacio Pesqueira Elías</span><span class="matricula
+          <li><span>Ignacio Pesqueira Elías</span><span class="matricula">A01254145</span></li>
+        </ul>
+      </div>
+      <div class="modal-footer">
+        <button id="btnClear" class="btn-admin-clear" title="Requiere contraseña">🔒 Reiniciar datos</button>
+        <button onclick="toggleInfoModal(false)" style="background: var(--tec-blue);">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const BROKER_WS       = "wss://test.mosquitto.org:8081/mqtt";
+    const TOPIC_TELEMETRY = "banco_camara_01/telemetria";
+    const TOPIC_HISTORY   = "banco_camara_01/historial";
+    const TOPIC_ICE       = "banco_camara_01/hielo";
+
+    const LOG_INTERVAL_MS = 60000;
+    const ADMIN_PASSWORD  = "bamx2026"; // Contraseña para borrar el historial
+
+    const ICE_DURATION_MS = 5 * 60 * 60 * 1000;
+    const ICE_WARNING_MS  = 30 * 60 * 1000;
+    const STORAGE_KEY_ICE = "bamx_ice_end_time";
+    const STORAGE_KEY_CSV = "bamx_persistent_csv_v1";
+
+    let lastSavedTime    = 0;
+    let alarmEnabled     = false;
+    let lastBeepTime     = 0;
+    let historySynced    = false;
+    let records          = JSON.parse(localStorage.getItem(STORAGE_KEY_CSV)) || [];
+    let sharedIceEndTime = Number(localStorage.getItem(STORAGE_KEY_ICE)) || 0;
+
+    const badge       = document.getElementById("statusBadge");
+    const btnCsv      = document.getElementById("btnCsv");
+    const btnAlarm    = document.getElementById("btnAlarm");
+    const btnClear    = document.getElementById("btnClear");
+    const btnResetIce = document.getElementById("btnResetIce");
+    const btnInfo     = document.getElementById("btnInfo");
+    const infoModal   = document.getElementById("infoModal");
+
+    function toggleInfoModal(show) {
+      infoModal.classList.toggle("open", show);
+    }
+    btnInfo.addEventListener("click", () => toggleInfoModal(true));
+    infoModal.addEventListener("click", (e) => {
+      if (e.target === infoModal) toggleInfoModal(false);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && infoModal.classList.contains("open")) {
+        toggleInfoModal(false);
+      }
+    });
+
+    function playBeep(freq = 880, duration = 0.25) {
+      if (!alarmEnabled) return;
+      try {
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        gain.gain.value = 0.15;
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      } catch (e) {}
+    }
+
+    btnAlarm.addEventListener("click", () => {
+      alarmEnabled = !alarmEnabled;
+      btnAlarm.textContent = alarmEnabled ? "🔕 Silenciar Alarma" : "🔊 Activar Alarma";
+      if (alarmEnabled) playBeep(660, 0.15);
+    });
+
+    // ==========================================
+    // CONTROL DE HIELO SINCRONIZADO Y BLOQUEADO
+    // ==========================================
+    function getIceEndTime() {
+      if (!sharedIceEndTime) {
+        sharedIceEndTime = Date.now() + ICE_DURATION_MS;
+        localStorage.setItem(STORAGE_KEY_ICE, sharedIceEndTime);
+      }
+      return sharedIceEndTime;
+    }
+
+    function resetIceTimer() {
+      if (Date.now() < getIceEndTime()) {
+        alert("El ciclo de hielo de 5 horas aún está activo. Podrás reiniciarlo cuando llegue a 00:00:00.");
+        return;
+      }
+
+      sharedIceEndTime = Date.now() + ICE_DURATION_MS;
+      localStorage.setItem(STORAGE_KEY_ICE, sharedIceEndTime);
+
+      if (client && client.connected) {
+        client.publish(TOPIC_ICE, JSON.stringify({ fin: sharedIceEndTime }), { retain: true });
+      }
+      updateIceCountdown();
+    }
+
+    function formatTime(ms) {
+      const totalSec = Math.max(0, Math.floor(ms / 1000));
+      const hrs  = String(Math.floor(totalSec / 3600)).padStart(2, "0");
+      const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0");
+      const secs = String(totalSec % 60).padStart(2, "0");
+      return `${hrs}:${mins}:${secs}`;
+    }
+
+    function updateIceCountdown() {
+      const endTime   = getIceEndTime();
+      const remaining = endTime - Date.now();
+
+      const countdownEl = document.getElementById("iceCountdown");
+      const subTextEl   = document.getElementById("iceSubText");
+      const stateTagEl  = document.getElementById("iceStateTag");
+      const panelEl     = document.getElementById("icePanel");
+      const bannerEl    = document.getElementById("iceBanner");
+      const bannerTxtEl = document.getElementById("iceBannerText");
+
+      panelEl.classList.remove("panel-warning", "panel-expired");
+      bannerEl.classList.remove("warning", "expired");
+
+      if (remaining <= 0) {
+        btnResetIce.disabled = false;
+        btnResetIce.textContent = "🧊 Hielo Renovado / Agregado (Reiniciar 5 horas)";
+
+        countdownEl.textContent = "00:00:00";
+        countdownEl.className = "metric-value status-alert";
+        stateTagEl.textContent = "¡CAMBIAR HIELO!";
+        subTextEl.textContent = "Se cumplieron 5h. Reponer hielo urgente.";
+        panelEl.classList.add("panel-expired");
+        bannerEl.classList.add("expired");
+        bannerTxtEl.textContent = "🚨 ADVERTENCIA: Se terminaron las 5 horas del hielo en la cámara DS18B20. ¡Agrega o cambia el hielo ahora!";
+        if (Date.now() - lastBeepTime >= 10000) { lastBeepTime = Date.now(); playBeep(980, 0.4); }
+      } else {
+        btnResetIce.disabled = true;
+        btnResetIce.textContent = "🔒 Ciclo en curso (Bloqueado hasta 00:00:00)";
+
+        if (remaining <= ICE_WARNING_MS) {
+          countdownEl.textContent = formatTime(remaining);
+          countdownEl.className = "metric-value status-warn";
+          stateTagEl.textContent = "CAMBIO PRÓXIMO";
+          subTextEl.textContent = "Faltan menos de 30 min";
+          panelEl.classList.add("panel-warning");
+          bannerEl.classList.add("warning");
+          bannerTxtEl.textContent = `⏳ RECORDATORIO: Faltan ${Math.ceil(remaining / 60000)} minutos para renovar el hielo de la cámara DS18B20.`;
+          if (Date.now() - lastBeepTime >= 60000) { lastBeepTime = Date.now(); playBeep(660, 0.25); }
+        } else {
+          countdownEl.textContent = formatTime(remaining);
+          countdownEl.className = "metric-value status-ok";
+          stateTagEl.textContent = "HIELO ACTIVO";
+          const endHour = new Date(endTime).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+          subTextEl.textContent = `Recambio a las ${endHour} hrs`;
+        }
+      }
+    }
+    setInterval(updateIceCountdown, 1000);
+    updateIceCountdown();
+
+    // ==========================================
+    // GRÁFICA Y FUSIÓN CONTINUA SIN BORRADO
+    // ==========================================
+    const ctx = document.getElementById("telemetryChart").getContext("2d");
+    const chart = new Chart(ctx, {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [
+          { label: "Temp SHT31 (°C)", data: [], borderColor: "#006847", backgroundColor: "rgba(0,104,71,0.12)", tension: 0.25 },
+          { label: "Temp Hielo DS18B20 (°C)", data: [], borderColor: "#c8750c", backgroundColor: "rgba(200,117,12,0.12)", tension: 0.25 },
+          { label: "Humedad SHT31 (%)", data: [], borderColor: "#0284c7", borderDash: [5, 5], tension: 0.25 }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          x: { ticks: { color: "#486581" }, grid: { color: "#e2e8f0" } },
+          y: { ticks: { color: "#486581" }, grid: { color: "#e2e8f0" } }
+        },
+        plugins: { legend: { labels: { color: "#102a43" } } }
+      }
+    });
+
+    function mergeAndSaveRecords(incomingList) {
+      if (!Array.isArray(incomingList) || incomingList.length === 0) return;
+
+      const map = new Map();
+      records.forEach(r => map.set(`${r.f}_${r.h}`, r));
+      incomingList.forEach(r => map.set(`${r.f}_${r.h}`, r));
+
+      records = Array.from(map.values());
+      try {
+        localStorage.setItem(STORAGE_KEY_CSV, JSON.stringify(records));
+      } catch (e) {
+        console.warn("Almacenamiento local lleno:", e);
+      }
+      syncChartAndCounter();
+    }
+
+    function syncChartAndCounter() {
+      const recientes = records.slice(-60);
+      chart.data.labels = recientes.map(r => r.h);
+      chart.data.datasets[0].data = recientes.map(r => r.ts === "" ? null : r.ts);
+      chart.data.datasets[1].data = recientes.map(r => r.td === "" ? null : r.td);
+      chart.data.datasets[2].data = recientes.map(r => r.hs === "" ? null : r.hs);
+      chart.update();
+
+      btnCsv.textContent = `📥 Descargar CSV (${records.length})`;
+      if (records.length > 0) {
+        const ultimo = records[records.length - 1];
+        document.getElementById("lastLogText").textContent = `Último: ${ultimo.f} ${ultimo.h}`;
+      } else {
+        document.getElementById("lastLogText").textContent = "Guardando 1 punto/min";
+      }
+    }
+
+    syncChartAndCounter();
+
+    // ==========================================
+    // CONEXIÓN MQTT Y SINCRONIZACIÓN GLOBAL
+    // ==========================================
+    const client = mqtt.connect(BROKER_WS, {
+      clientId: "BamX_Web_" + Math.random().toString(16).substring(2, 8),
+      clean: true,
+      reconnectPeriod: 3000
+    });
+
+    client.on("connect", () => {
+      badge.textContent = "Conectado MQTT";
+      badge.classList.add("online");
+      client.subscribe([TOPIC_HISTORY, TOPIC_ICE, TOPIC_TELEMETRY]);
+
+      setTimeout(() => {
+        historySynced = true;
+        if (records.length > 0) {
+          client.publish(TOPIC_HISTORY, JSON.stringify(records), { retain: true });
+        }
+      }, 2000);
+    });
+
+    client.on("close", () => {
+      badge.textContent = "Desconectado";
+      badge.classList.remove("online");
+    });
+
+    client.on("message", (topic, message) => {
+      try {
+        const raw = message.toString();
+        if (!raw) return;
+
+        if (topic === TOPIC_HISTORY) {
+          const parsed = JSON.parse(raw);
+
+          if (parsed && parsed.clear === true) {
+            records = [];
+            lastSavedTime = 0;
+            localStorage.setItem(STORAGE_KEY_CSV, JSON.stringify([]));
+            syncChartAndCounter();
+            historySynced = true;
+            return;
+          }
+
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const totalAntes = records.length;
+            mergeAndSaveRecords(parsed);
+            if (records.length > parsed.length && records.length >= totalAntes && client.connected) {
+              client.publish(TOPIC_HISTORY, JSON.stringify(records), { retain: true });
+            }
+          }
+          historySynced = true;
+          return;
+        }
+
+        if (topic === TOPIC_ICE) {
+          const iceData = JSON.parse(raw);
+          if (iceData.fin) {
+            sharedIceEndTime = Number(iceData.fin);
+            localStorage.setItem(STORAGE_KEY_ICE, sharedIceEndTime);
+            updateIceCountdown();
+          }
+          return;
+        }
+
+        if (topic === TOPIC_TELEMETRY) {
+          const data = JSON.parse(raw);
+          const now = Date.now();
+
+          const tSht = data.temp_sht ?? data.temp ?? null;
+          const hSht = data.hum_sht  ?? data.hum  ?? null;
+          const tDs  = data.temp_ds  ?? null;
+
+          document.getElementById("shtTemp").textContent = tSht !== null ? `${Number(tSht).toFixed(1)} °C` : "-- °C";
+          document.getElementById("shtHum").textContent  = hSht !== null ? `${Number(hSht).toFixed(1)} %`  : "-- %";
+          document.getElementById("dsTemp").textContent  = tDs  !== null ? `${Number(tDs).toFixed(1)} °C`  : "-- °C";
+
+          document.getElementById("dacTempSub").textContent = `PWM19 PLC: ${Number(data.v_temp || 0).toFixed(2)} V`;
+          document.getElementById("dacHumSub").textContent  = `PWM18 PLC: ${Number(data.v_hum || 0).toFixed(2)} V`;
+          document.getElementById("activeSensorTag").textContent = `PLC: ${data.sensor || "SHT31"}`;
+
+          const opEl = document.getElementById("opStatus");
+          opEl.textContent = data.estado || "NORMAL";
+          opEl.className = data.alerta ? "status-alert" : "status-ok";
+
+          if (data.alerta && (now - lastBeepTime >= 5000)) {
+            lastBeepTime = now;
+            playBeep(880, 0.3);
+          }
+
+          if (!historySynced) return;
+
+          const fechaHoy    = new Date().toLocaleDateString("es-MX");
+          const minuteLabel = new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+          const yaExisteEsteMinuto = records.some(r => r.f === fechaHoy && r.h === minuteLabel);
+
+          if (!yaExisteEsteMinuto && (records.length === 0 || (now - lastSavedTime >= LOG_INTERVAL_MS))) {
+            lastSavedTime = now;
+
+            const nuevoPunto = [{
+              f: fechaHoy,
+              h: minuteLabel,
+              ts: tSht ?? "",
+              hs: hSht ?? "",
+              td: tDs ?? "",
+              tr: document.getElementById("iceCountdown").textContent,
+              e: data.estado || "NORMAL"
+            }];
+
+            mergeAndSaveRecords(nuevoPunto);
+
+            if (client.connected) {
+              client.publish(TOPIC_HISTORY, JSON.stringify(records), { retain: true });
+            }
+          }
+        }
+      } catch (e) {
+        console.error("Error procesando JSON MQTT:", e);
+      }
+    });
+
+    // ==========================================
+    // DESCARGAR CSV COMPLETO Y BORRADO CON CLAVE
+    // ==========================================
+    btnCsv.addEventListener("click", () => {
+      if (!records.length) return alert("Aún no hay registros guardados.");
+      const headers = ["Fecha", "Hora", "Temp_SHT31_C", "Hum_SHT31_%", "Temp_Hielo_DS18B20_C", "Tiempo_Restante_Hielo", "Estado"];
+      const rows = records.map(r => [r.f, r.h, r.ts, r.hs, r.td, r.tr, r.e].join(","));
+      const csvContent = "data:text/csv;charset=utf-8,\uFEFF" + [headers.join(","), ...rows].join("\n");
+      const link = document.createElement("a");
+      link.setAttribute("href", encodeURI(csvContent));
+      link.setAttribute("download", `telemetria_hielo_bamx_${new Date().toISOString().slice(0,10)}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    });
+
+    btnClear.addEventListener("click", () => {
+      const clave = prompt("Ingresa la contraseña de administrador para borrar el historial:");
+      if (clave === null) return; // Usuario canceló
+      if (clave !== ADMIN_PASSWORD) {
+        alert("Contraseña incorrecta. No se borraron los datos.");
+        return;
+      }
+
+      records = [];
+      lastSavedTime = 0;
+      localStorage.setItem(STORAGE_KEY_CSV, JSON.stringify([]));
+      syncChartAndCounter();
+      toggleInfoModal(false);
+
+      if (client && client.connected) {
+        client.publish(TOPIC_HISTORY, JSON.stringify({ clear: true }), { retain: true });
+      }
+      alert("Historial reiniciado correctamente en todos los dispositivos.");
+    });
+  </script>
+</body>
+</html>
