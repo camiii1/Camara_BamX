@@ -716,15 +716,31 @@
     // ==========================================
     // CONEXIÓN MQTT Y SINCRONIZACIÓN GLOBAL
     // ==========================================
+    let lastEspMessageTime = 0;
+    const ESP_TIMEOUT_MS   = 15000; // 15 segundos sin datos = ESP32 apagado
+
     const client = mqtt.connect(BROKER_WS, {
       clientId: "BamX_Web_" + Math.random().toString(16).substring(2, 8),
       clean: true,
       reconnectPeriod: 3000
     });
 
+    function checkEspConnection() {
+      const now = Date.now();
+      if (lastEspMessageTime > 0 && (now - lastEspMessageTime) <= ESP_TIMEOUT_MS) {
+        badge.textContent = "ESP32 En Línea";
+        badge.classList.add("online");
+        badge.style.background = "";
+      } else {
+        badge.textContent = (client && client.connected) ? "ESP32 Offline" : "Sin red / Broker";
+        badge.classList.remove("online");
+        badge.style.background = "var(--bamx-red)";
+      }
+    }
+    setInterval(checkEspConnection, 2000);
+
     client.on("connect", () => {
-      badge.textContent = "Conectado MQTT";
-      badge.classList.add("online");
+      checkEspConnection();
       client.subscribe([TOPIC_HISTORY, TOPIC_ICE, TOPIC_TELEMETRY]);
 
       setTimeout(() => {
@@ -736,8 +752,8 @@
     });
 
     client.on("close", () => {
-      badge.textContent = "Desconectado";
-      badge.classList.remove("online");
+      lastEspMessageTime = 0;
+      checkEspConnection();
     });
 
     client.on("message", (topic, message) => {
@@ -781,6 +797,10 @@
         if (topic === TOPIC_TELEMETRY) {
           const data = JSON.parse(raw);
           const now = Date.now();
+
+          // Marca que el ESP32 sigue vivo y actualiza el badge a verde
+          lastEspMessageTime = now;
+          checkEspConnection();
 
           const tSht = data.temp_sht ?? data.temp ?? null;
           const hSht = data.hum_sht  ?? data.hum  ?? null;
@@ -835,7 +855,6 @@
         console.error("Error procesando JSON MQTT:", e);
       }
     });
-
     // ==========================================
     // DESCARGAR CSV COMPLETO Y BORRADO CON CLAVE
     // ==========================================
